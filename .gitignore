@@ -1,0 +1,16 @@
+data/
+runs/
+
+# Python
+__pycache__/
+*.pyc
+
+# Jupyter
+.ipynb_checkpoints/
+
+# macOS
+.DS_Store
+
+# editors
+.vscode/
+.idea/
