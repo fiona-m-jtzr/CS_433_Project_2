@@ -1,0 +1,17 @@
+name: smart_meters
+channels:
+  - conda-forge
+dependencies:
+  - python=3.12
+  - numpy
+  - pandas=2.3
+  - pyarrow
+  - openpyxl
+  - scikit-learn
+  - numba
+  - matplotlib
+  - jupyter
+  - pip
+  - pip:
+      - pandapower==3.5.6
+      - remotezip==0.12.6

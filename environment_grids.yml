@@ -1,58 +1,13 @@
 name: grids
 channels:
   - conda-forge
-  - defaults
 dependencies:
-  - _openmp_mutex=4.5
-  - bzip2=1.0.8
-  - ca-certificates=2026.10.23
-  - cachebox=5.2.3
-  - deepdiff=9.1.0
-  - et_xmlfile=2.0.0
-  - libblas=3.11.0
-  - libcblas=3.11.0
-  - libcxx=23.1.5
-  - libexpat=2.9.0
-  - libffi=3.7.0
-  - libgcc=16.2.0
-  - libgfortran=16.2.0
-  - libgfortran5=16.2.0
-  - liblapack=3.11.0
-  - liblzma=5.8.3
-  - libopenblas=0.3.34
-  - libpython=3.11.18
-  - libsqlite=3.54.1
-  - libzlib=1.3.2
-  - llvm-openmp=23.1.5
-  - llvmlite=0.50.0
-  - ncurses=6.6
-  - networkx=3.6.1
-  - numba=0.68.1
-  - numpy=1.26.4
-  - openpyxl=3.1.5
-  - openssl=3.6.5
-  - orderly-set=5.5.0
-  - packaging=26.3
-  - pandapower=2.14.9
-  - pandas=2.3.3
-  - pip=26.2.2
-  - python=3.11.18
-  - python-dateutil=4.0.0
-  - python-tzdata=2026.6
-  - python_abi=3.11
-  - pytz=2026.6
-  - readline=8.3
-  - scipy=1.17.1
-  - setuptools=84.2.1
-  - tk=8.6.13
-  - tqdm=4.70.1
-  - tzdata=2026e
-  - wheel=0.48.0
-  - zstd=1.5.7
+  - numpy[version='<2']
+  - openpyxl
+  - python=3.11
+  - pandapower[version='>=2.14,<3']
+  - pandas[version='>=2,<3']
+  - numba
+  - pip
   - pip:
-      - certifi==2026.10.23
-      - charset-normalizer==3.5.2
-      - idna==3.20
-      - remotezip==0.12.6
-      - requests==2.34.2
-      - urllib3==2.8.0
+    - remotezip==0.12.6
