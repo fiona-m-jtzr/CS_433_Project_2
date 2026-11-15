@@ -7,7 +7,7 @@ dependencies:
   - pandas=2.3
   - pyarrow
   - openpyxl
-  - scikit-learn
+  - requests
   - numba
   - matplotlib
   - jupyter
@@ -15,3 +15,5 @@ dependencies:
   - pip:
       - pandapower==3.5.6
       - remotezip==0.12.6
+      - torch
+      - torch_geometric
