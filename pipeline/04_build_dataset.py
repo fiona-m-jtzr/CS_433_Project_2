@@ -29,15 +29,14 @@ from pathlib import Path
 
 import numpy as np
 import pandas as pd
+import shutil
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))   # project root
-from config import SIM_DIR as RESULTS_DIR, GNN_DIR as OUT_DIR
-
-INPUT = "ext_grid"        
-USE_NOMINAL_LOAD = False  
+from config import SIM_DIR as RESULTS_DIR, PRO_DIR as OUT_DIR
+     
 FREQ_HZ = 50 # constant in Swiss power grids
 
-EDGE_TYPES = ["line", "trafo", "switch", "load"]
+EDGE_TYPES = ["line", "switch", "load"]
 
 
 def read_ts(path):
@@ -69,24 +68,30 @@ def reachable(n_nodes, edges, start):
 def build_grid(folder):
     bus = pd.read_csv(folder / "bus.csv", index_col=0)
     line = pd.read_csv(folder / "line.csv", index_col=0)
-    ext = pd.read_csv(folder / "ext_grid.csv", index_col=0)
-    load_bus = pd.read_csv(folder / "load_bus.csv", index_col=0)
-    trafo = pd.read_csv(folder / "trafo.csv", index_col=0) if (folder / "trafo.csv").exists() else None
+    ext = pd.read_csv(folder / "ext_grid.csv", index_col=0)      # slack = LV busbar = measurement point
+    load_bus = pd.read_csv(folder / "load_bus.csv", index_col=0) # bus of each load (meter)
     switch = pd.read_csv(folder / "switch.csv", index_col=0) if (folder / "switch.csv").exists() else None
 
     if "in_service" in bus:
-        bus = bus[bus.in_service.astype(bool)]
-    bus_pos = {b: i for i, b in enumerate(bus.index)}          # pandapower bus id -> node
+        bus = bus[bus.in_service.astype(bool)]                    # drops the switched-off MV bus
+
+    meas_bus = int(ext.bus.iloc[0])                               # root of the graph
+    bus_pos = {b: i for i, b in enumerate(bus.index)}
     n_bus = len(bus_pos)
+    if "in_service" in bus:
+        bus = bus[bus.in_service.astype(bool)]
 
     # ---- edges between buses -------------------------------------------------
     edges, attrs = [], []
 
+    # Only lines where both buses are inside the network are added !
     def add(a, b, r, x, bsh, imax, kind):
         if a in bus_pos and b in bus_pos:
             edges.append((bus_pos[a], bus_pos[b]))
             attrs.append(np.r_[r, x, bsh, imax, onehot(kind)].astype(np.float32))
 
+    # Check if lines are active, only active ones are considered, we check for parallel edges which are combined into one edge
+    # We add the physical properties of the cable
     for l in line[line.active.astype(bool)].itertuples():
         par = getattr(l, "parallel", 1) or 1
         add(l.from_bus, l.to_bus,
@@ -95,22 +100,13 @@ def build_grid(folder):
             2 * np.pi * FREQ_HZ * l.c_nf_per_km * l.length_km * par * 1e-3,   # µS
             l.max_i_ka * par * getattr(l, "df", 1.0), "line")
 
-    if trafo is not None:
-        for t in trafo[trafo.active.astype(bool)].itertuples():
-            par = getattr(t, "parallel", 1) or 1
-            z_base = t.vn_lv_kv ** 2 / t.sn_mva                 # ohm, referred to LV side
-            r = t.vkr_percent / 100 * z_base / par
-            x = np.sqrt(max((t.vk_percent / 100) ** 2 - (t.vkr_percent / 100) ** 2, 0)) * z_base / par
-            add(t.hv_bus, t.lv_bus, r, x, 0.0,
-                t.sn_mva * par / (np.sqrt(3) * t.vn_lv_kv), "trafo")
-
     if switch is not None:
         bb = switch[(switch.et == "b") & switch.closed.astype(bool)]
         for s in bb.itertuples():
             add(s.bus, s.element, getattr(s, "z_ohm", 0.0), 0.0, 0.0, 0.0, "switch")
 
     # ---- keep only what is supplied from the slack -------------------------
-    slack_bus = int(ext.bus.iloc[0])
+    slack_bus = meas_bus
     supplied = reachable(n_bus, edges, bus_pos[slack_bus])
     n_unsupplied = n_bus - len(supplied)
 
@@ -135,8 +131,6 @@ def build_grid(folder):
     x[bus_pos[slack_bus], 2] = 1                                # is_slack
     x[:n_bus, 3] = bus.vn_kv.to_numpy()
     x[n_bus:, 3] = [bus.vn_kv[load_bus.bus[l]] for l in loads]
-    if USE_NOMINAL_LOAD:
-        raise NotImplementedError("save net.load.p_mw in save_grid_physics first")
 
     edge_index = np.array(edges, dtype=np.int64).T                # [2, E]
     edge_attr = np.stack(attrs)
@@ -157,13 +151,11 @@ def build_grid(folder):
         print(f"    {folder.name}: no observed_mask.parquet, treating all values as measured")
         observed = np.ones((T, len(cols)), dtype=bool)
 
-    if INPUT == "ext_grid":
-        u_p = read_ts(folder / "ts/res_ext_grid/p_mw.csv").sum(axis=1)
-        u_q = read_ts(folder / "ts/res_ext_grid/q_mvar.csv").sum(axis=1)
-    else:   # LV side of the trafo; flip sign so that positive = supply into the LV grid
-        u_p = -read_ts(folder / "ts/res_trafo/p_lv_mw.csv").sum(axis=1)
-        u_q = -read_ts(folder / "ts/res_trafo/q_lv_mvar.csv").sum(axis=1)
-    u = np.stack([u_p.to_numpy()[:T], u_q.to_numpy()[:T]], axis=-1) * 1000     # kW, kvar
+   
+    
+    u_p = read_ts(folder / "ts/res_ext_grid/p_mw.csv").sum(axis=1)
+    u_q = read_ts(folder / "ts/res_ext_grid/q_mvar.csv").sum(axis=1)
+    u = np.stack([u_p.to_numpy()[:T], u_q.to_numpy()[:T]], axis=-1) * 1000
 
     ts = pd.DatetimeIndex(p.index).tz_convert("Europe/Zurich")      # local time drives behaviour
     hour = ts.hour + ts.minute / 60
@@ -188,7 +180,7 @@ def build_grid(folder):
 
 
 def main():
-    OUT_DIR.mkdir(exist_ok=True)
+    OUT_DIR.mkdir(parents=True, exist_ok=True)
     folders = sorted(f for f in RESULTS_DIR.iterdir() if (f / "bus.csv").exists())
     rows = []
     for f in folders:
@@ -204,6 +196,7 @@ def main():
         print(f"{f.name}: {info['nodes']} nodes, {info['edges']} edges, "
               f"{info['loads']} loads, {info['steps']} steps{warn}")
     pd.DataFrame(rows).to_csv(OUT_DIR / "grids.csv", index=False)
+    shutil.copy(RESULTS_DIR / "splits.json", OUT_DIR / "splits.json")
 
 
 if __name__ == "__main__":
