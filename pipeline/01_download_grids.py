@@ -14,7 +14,7 @@ URL = "https://zenodo.org/records/15167589/files/aeonetos/Swiss-PDGs-v1.0.zip?do
 LV_PREFIX = "aeonetos-Swiss-PDGs-3354b4d/grids/pandapower_data/LV/"
 OUT = GRID_JSON_DIR
 OUT.mkdir(parents=True, exist_ok=True)
-N_GRIDS = 20
+N_GRIDS = 50
 
 with RemoteZip(URL) as z, tempfile.TemporaryDirectory() as tmp:
     lv_files = [n for n in z.namelist()

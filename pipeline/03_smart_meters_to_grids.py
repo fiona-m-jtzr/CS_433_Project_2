@@ -25,6 +25,7 @@ from pathlib import Path
 import numpy as np
 import pandas as pd
 import pandapower as pp
+import json
 from pandapower.control import ConstControl
 from pandapower.timeseries import DFData, OutputWriter, run_timeseries
 
@@ -39,6 +40,8 @@ MAX_STEPS = 96*7          # e.g. 96*7 to test on one week first; None = full per
 START, END = "2023-01-01", "2025-01-01"   # UTC; dataset covers 2023-2024
 MIN_COVERAGE = 0.99       # drop meters with less valid data than this in the period
 MAX_GAP_STEPS = 4         # interpolate gaps up to this many steps (4 x 15 min = 1 h)
+GRID_SPLIT  = {"train": 0.7, "val": 0.15, "test": 0.15}   # share of the grids
+METER_SPLIT = {"train": 0.4, "val": 0.3,  "test": 0.3}    # share of the meters
 
 # ---------------------------------------------------------------- read meters
 def read_meter(path):
@@ -124,6 +127,17 @@ def build_profiles(p_mw, q_mvar, observed, assignment, rng):
     mask = pd.DataFrame(m_cols, index=p_mw.index)
     return p, q, mask
 
+def split_items(items, fractions, rng):
+    """Randomly divide items into the splits (each split gets at least one item)."""
+    items = list(rng.permutation(items))
+    out, start, names = {}, 0, list(fractions)
+    for i, name in enumerate(names):
+        end = len(items) if i == len(names) - 1 else start + max(1, round(fractions[name] * len(items)))
+        out[name] = [str(x) for x in items[start:end]]
+        start = end
+    return out
+
+
 # ------------------------------------------------------------ grid physics
 def _cols(df, wanted):
     """The wanted columns that exist in df (pandapower versions differ slightly)."""
@@ -131,7 +145,7 @@ def _cols(df, wanted):
  
  
 def _open_switch_elements(net, et):
-    """Indices of lines (et='l') or trafos (et='t') disconnected by an open switch."""
+    """Indices of lines (et='l') disconnected by an open switch."""
     if not len(net.switch):
         return set()
     sw = net.switch
@@ -155,20 +169,7 @@ def save_grid_physics(net, out):
                       & ~net.line.index.isin(_open_switch_elements(net, "l")))
     line.to_csv(out / "line.csv")
  
-    if len(net.trafo):
-        trafo = net.trafo[_cols(net.trafo, [
-            "hv_bus", "lv_bus", "sn_mva", "vn_hv_kv", "vn_lv_kv", "vk_percent",
-            "vkr_percent", "pfe_kw", "i0_percent", "shift_degree", "parallel",
-            # tap changer: actual ratio depends on tap_pos relative to tap_neutral
-            "tap_side", "tap_neutral", "tap_min", "tap_max", "tap_pos",
-            "tap_step_percent", "tap_step_degree", "tap_changer_type",
-            "in_service"])].copy()
-        trafo["active"] = (net.trafo.in_service.astype(bool)
-                           & ~net.trafo.index.isin(_open_switch_elements(net, "t")))
-        trafo.to_csv(out / "trafo.csv")
- 
     # All switches. et: 'b' = bus-bus (a closed one joins two buses with ~0 impedance),
-    # 'l' = at a line end, 't' = at a trafo end; closed=False disconnects that element.
     if len(net.switch):
         net.switch[_cols(net.switch, ["bus", "element", "et", "closed", "type", "z_ohm"])
                    ].to_csv(out / "switch.csv")
@@ -185,6 +186,14 @@ def process_grid(grid_file, p_mw, q_mvar, observed, seed):
     out.mkdir(parents=True, exist_ok=True)
  
     net = pp.from_json(str(grid_file))
+
+    if len(net.trafo) and net.ext_grid.bus.isin(net.trafo.hv_bus).any():
+        raise ValueError(f"{grid_file.stem}: slack on the MV side; this pipeline expects it on the LV busbar")
+    
+    # Mute the transformer
+    net.trafo["in_service"] = False
+    net.bus.loc[net.trafo.hv_bus, "in_service"] = False
+    
     print(f"\n=== {grid_file.stem}: {len(net.bus)} buses, {len(net.line)} lines, "
           f"{len(net.load)} loads")
     if len(net.load) == 0:
@@ -222,17 +231,12 @@ def process_grid(grid_file, p_mw, q_mvar, observed, seed):
                  profile_name=q_ts.columns, data_source=DFData(q_ts))
  
     # ML inputs: P/Q at the slack (external grid = substation measurement).
-    # Positive = power supplied to the grid; includes all line + trafo losses.
+    # Positive = power supplied to the grid; includes all line losses.
     # The targets (P/Q per meter) are the profiles saved above.
     ts_dir = out / "ts"
     ow = OutputWriter(net, output_path=str(ts_dir), output_file_type=".csv")
     ow.log_variable("res_ext_grid", "p_mw")
     ow.log_variable("res_ext_grid", "q_mvar")
-    if len(net.trafo):
-        # LV side of the transformer (what a meter in the LV busbar would see,
-        # without trafo losses). Negative = power flowing out of the trafo into the LV grid.
-        ow.log_variable("res_trafo", "p_lv_mw")
-        ow.log_variable("res_trafo", "q_lv_mvar")
     run_timeseries(net, time_steps=range(len(p_ts)))
  
     p_slack = pd.read_csv(ts_dir / "res_ext_grid" / "p_mw.csv", sep=";", index_col=0).sum(axis=1)
@@ -245,6 +249,7 @@ def process_grid(grid_file, p_mw, q_mvar, observed, seed):
  
  
 # ---------------------------------------------------------------------- main
+
 def main():
     grid_files = sorted(GRID_DIR.glob("*.json"))
     if not grid_files:
@@ -252,16 +257,30 @@ def main():
     print(f"{len(grid_files)} grids in {GRID_DIR}")
  
     p_mw, q_mvar, observed = load_all_meters(METER_DIR)   # read the meters only once
+
+    rng = np.random.default_rng(SEED)
+    grid_split = split_items([g.stem for g in grid_files], GRID_SPLIT, rng)
+    meter_split = split_items(p_mw.columns.to_numpy(), METER_SPLIT, rng)
+    split_of = {g: s for s, gs in grid_split.items() for g in gs}
+
+    RESULTS_DIR.mkdir(parents=True, exist_ok=True)
+    (RESULTS_DIR / "splits.json").write_text(json.dumps(
+        {"grids": grid_split, "meters": meter_split}, indent=2))
+    for s in GRID_SPLIT:
+        print(f"{s:5s}: {len(grid_split[s])} grids, {len(meter_split[s])} meters")
  
     summary = []
     for i, grid_file in enumerate(grid_files):
+        split = split_of[grid_file.stem]
+        pool = meter_split[split]
         try:
-            info = process_grid(grid_file, p_mw, q_mvar, observed, seed=SEED + i)
+            info = process_grid(grid_file, p_mw[pool], q_mvar[pool], observed[pool], seed=SEED + i)
             if info:
+                info["split"] = split
                 summary.append(info)
         except Exception as e:                  # one broken grid should not stop the rest
             print(f"    FAILED: {type(e).__name__}: {e}")
-            summary.append({"grid": grid_file.stem, "error": f"{type(e).__name__}: {e}"})
+            summary.append({"grid": grid_file.stem, "split": split, "error": f"{type(e).__name__}: {e}"})
  
     RESULTS_DIR.mkdir(exist_ok=True)
     pd.DataFrame(summary).to_csv(RESULTS_DIR / "summary.csv", index=False)
