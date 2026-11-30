@@ -34,7 +34,7 @@ from config import METER_DIR, GRID_JSON_DIR as GRID_DIR, SIM_DIR as RESULTS_DIR,
 
 MAPPING = "size"          # "random" or "size" (largest meters -> largest grid loads)
 RUN_TIMESERIES = True
-MAX_STEPS = 96*7          # e.g. 96*7 to test on one week first; None = full period
+MAX_STEPS = None          # e.g. 96*7 to test on one week first; None = full period
 
 # Period and data quality
 START, END = "2023-01-01", "2025-01-01"   # UTC; dataset covers 2023-2024
