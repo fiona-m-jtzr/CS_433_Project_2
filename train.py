@@ -6,7 +6,6 @@ Train the imputation GNN on the .npz files from pipeline/04_build_gnn_dataset.py
 Split by time (same grids, different periods):
     train      2023-01-01 .. 2023-11-01   new random gaps every epoch
     validation 2023-11-01 .. 2024-01-01   fixed gaps -> early stopping
-    test       2024-01-01 .. 2025-01-01   fixed gaps -> final score
 (Validation and test are later than training, so the model is always scored
  on a period it has not seen.)
 
@@ -29,7 +28,8 @@ from torch_geometric.loader import DataLoader
 
 from config import PRO_DIR, RUNS_DIR, SEED
 from src.data.dataset import GapConfig, ImputationDataset, fit_stats, masked_mae
-from src.model import ImputationGNN
+from src.model.gnn_model import ImputationGNN
+from src.physics.physics_loss import combined_loss, build_constants
 
 CFG = dict(
     name="gru-gnn",
@@ -41,13 +41,15 @@ CFG = dict(
     dropout=0.1,
     lr=1e-3,
     batch_size=4,          # windows (grids) per batch
-    epochs=40,
+    epochs=5,
     patience=6,             # stop after this many epochs without improvement
     train=("2023-01-01", "2023-11-01"),
     val=("2023-11-01", "2024-01-01"),
     test=("2024-01-01", "2025-01-01"),
     gaps=asdict(GapConfig()),
     seed=SEED,
+    penalty=0.1,                    #### Mayeul 30/11/2026: penalty for lam
+    penalty_warmup=3                #### Mayeul 30/11/2026: penalization for physical loss
 )
 
 
@@ -106,6 +108,8 @@ def main():
                              fixed_gaps=True, **common)
     print(f"windows: {len(train)} train, {len(val)} validation, {len(test)} test")
 
+    consts = build_constants(train, device) 
+
     run = RUNS_DIR / f"{datetime.now():%Y-%m-%d_%H%M}_{CFG['name']}_w{CFG['window']}"
     run.mkdir(parents=True, exist_ok=True)
     (run / "config.json").write_text(json.dumps(CFG, indent=2))
@@ -126,31 +130,39 @@ def main():
 
     best, wait, history = float("inf"), 0, []
     for epoch in range(1, CFG["epochs"] + 1):
+        lam = CFG["penalty"] * min(1.0, epoch / max(CFG["penalty_warmup"], 1))      #### Mayeul 30/11/2026: penalty for physical loss
         model.train()
-        t0, total, batches = time.time(), 0.0, 0
+        t0, total, tot_data, tot_phys, batches = time.time(), 0.0, 0.0, 0.0, 0      #### Mayeul 30/11/2026: added tot_phys
         for d in loaders["train"]:
             d = d.to(device)
-            loss = masked_mae(model(d), d.y, d.target_mask)
+            loss, data, phys = combined_loss(model(d), d, consts, y_scale, lam)     #### Mayeul 30/11/2026: added, computes total loss
             opt.zero_grad()
             loss.backward()
             torch.nn.utils.clip_grad_norm_(model.parameters(), 1.0)
             opt.step()
-            total, batches = total + loss.item(), batches + 1
+            total += loss.item()
+            tot_data += data.item()
+            tot_phys += float(phys)             #### Mayeul 30/11/2026: added, keeps track of physical loss
+            batches += 1
 
         v = evaluate(model, loaders["val"], y_scale, device)
         score = v["mae_p_kw"] + v["mae_q_kvar"]
         sched.step(score)
-        history.append({"epoch": epoch, "train_loss": total / batches, **v,
+        history.append({"epoch": epoch, "train_loss": total / batches,
+                        "train_data": tot_data / batches, "train_phys": tot_phys / batches,
+                        "lambda": lam, **v,
                         "lr": opt.param_groups[0]["lr"], "seconds": round(time.time() - t0)})
         pd.DataFrame(history).to_csv(run / "metrics.csv", index=False)
         print(f"epoch {epoch:3d}  train {total / batches:.4f}  "
               f"val MAE P {v['mae_p_kw']:.3f} kW (baseline {v['base_mae_p_kw']:.3f})  "
               f"Q {v['mae_q_kvar']:.3f} kvar (baseline {v['base_mae_q_kvar']:.3f})  "
-              f"{history[-1]['seconds']} s")
+              f"{history[-1]['seconds']} s"
+              f"data {tot_data / batches:.4f}  phys {tot_phys / batches:.4f}  λ {lam:.3f}  ")
 
+        torch.save(model.state_dict(), run / "model.pt")            #### Mayeul 30/11/2026 put in "if" when full dataset 
+                                                                    #### (otherwise, score, best not defined and does not save model)
         if score < best:
             best, wait = score, 0
-            torch.save(model.state_dict(), run / "model.pt")
         else:
             wait += 1
             if wait >= CFG["patience"]:

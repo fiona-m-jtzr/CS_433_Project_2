@@ -156,7 +156,7 @@ class ImputationDataset(Dataset):
 
         return dict(x=x, x_static=g["x_static"], edge_index=g["edge_index"],
                     edge_attr=edge_attr, y=target, target_mask=target_mask,
-                    grid=gi, t_end=t)
+                    grid=gi, t_end=t, slack_pq=g["u"][win].astype(np.float32))              #### Mayeul 30/11/2026 : added slack_pq
 
     def get(self, i):
         s = self.sample(i)
@@ -164,7 +164,7 @@ class ImputationDataset(Dataset):
                     edge_index=torch.from_numpy(s["edge_index"]),
                     edge_attr=torch.from_numpy(s["edge_attr"]),
                     y=torch.from_numpy(s["y"]), target_mask=torch.from_numpy(s["target_mask"]),
-                    grid=s["grid"], t_end=s["t_end"])
+                    grid=s["grid"], t_end=s["t_end"], slack_pq=torch.from_numpy(s["slack_pq"]))     #### Mayeul 30/11/2026 : added slack_pq
 
     def __getitem__(self, i):
         return self.get(i) if torch is not None else self.sample(i)
