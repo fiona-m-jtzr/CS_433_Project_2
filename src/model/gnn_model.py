@@ -2,12 +2,14 @@
 import torch
 import torch.nn as nn
 from torch_geometric.nn import MessagePassing
+import torch.nn.functional as F
+from torch_geometric.nn import GCNConv
 
 
 class EdgeMessageLayer(MessagePassing):
-    """Message passing applied independtly at each time step.
-    x : [N, W, H]  (node_dim=0 -> node dimension is the 1st one)
-    Message from neighbor j is modulated by an operation computed from edge_attr."""
+    """Message passing appliqué indépendamment à chaque pas de temps.
+    x : [N, W, H]  (node_dim=0 -> la dimension des nœuds est la première)
+    Le message du voisin j est modulé par une porte calculée depuis edge_attr."""
 
     def __init__(self, hidden, edge_dim, dropout):
         super().__init__(aggr="mean", node_dim=0)
@@ -31,13 +33,6 @@ class EdgeMessageLayer(MessagePassing):
 
 
 class ImputationGNN(nn.Module):
-    """
-    4 operations: 
-    1.Embedding: transformation of dynamic and static (no time evolution) information into a hidden dimension embedding
-    2.GRU: Learning time dependencies
-    3.GNN: Gathers information from neighbors with message passing.
-    4.Head: output prediction of dimension 2 (p, q values)
-    """
     def __init__(self, hidden=64, layers=3, dropout=0.1,
                  in_dim=9, static_dim=4, edge_dim=7, out_dim=2):
         super().__init__()
@@ -46,9 +41,7 @@ class ImputationGNN(nn.Module):
             nn.Linear(hidden, hidden),
         )
         # bidirectionnel : 2 x (hidden // 2) = hidden en sortie
-        self.gru = nn.GRU(hidden, hidden // 2, batch_first=True, bidirectional=True)    # Bidirectional means it handles
-                                                                                        # time in both directions. 
-                                                                                        # We can very likely change that! 
+        self.gru = nn.GRU(hidden, hidden // 2, batch_first=True, bidirectional=True)
         self.gnn = nn.ModuleList(
             [EdgeMessageLayer(hidden, edge_dim, dropout) for _ in range(layers)]
         )
@@ -59,14 +52,44 @@ class ImputationGNN(nn.Module):
 
     def forward(self, d):
         N, W, _ = d.x.shape
-        static = d.x_static.unsqueeze(1).expand(-1, W, -1)           # Copies static variables to dimension [N, W, 4]
-        h = self.embed(torch.cat([d.x, static], dim=-1))             # Embbeds dynamic and static varaibles : [N, W, 13] -> [N, W, H]
+        static = d.x_static.unsqueeze(1).expand(-1, W, -1)           # [N, W, 4]
+        h = self.embed(torch.cat([d.x, static], dim=-1))             # [N, W, H]
 
-        h, _ = self.gru(h)                                           # Learns temporal dependencies, per node
-                                                                     # For instance, a node value can depend on tk-1, tk-2, etc. 
-
-        for layer in self.gnn:                                       # Spatial dependencies, per timestep, with message passing.
-                                                                     # Number of layers equals neighbors proximity. 
+        h, _ = self.gru(h)                                           # temporal, per node
+        for layer in self.gnn:                                       # spatial, per timestep
             h = layer(h, d.edge_index, d.edge_attr)
 
         return self.head(h)                                          # [N, W, 2]
+
+
+
+
+
+
+
+class GNN_spatial(torch.nn.Module):
+    def __init__(self, hidden=64, layers=3, dropout=0.1, in_dim=9 + 4, out_dim=2):
+        super().__init__()
+        self.conv1 = GCNConv(in_dim, hidden, normalize=True, add_self_loops=True)
+        self.convs = torch.nn.ModuleList(
+            [GCNConv(hidden, hidden, normalize=True, add_self_loops=True)
+             for _ in range(layers - 1)])
+        self.dropout = dropout
+        self.linear = torch.nn.Linear(hidden, out_dim)
+
+    def forward(self, d):
+        N, W, _ = d.x.shape
+        static = d.x_static.unsqueeze(1).expand(-1, W, -1)           # [N, W, 4]
+        x = torch.cat([d.x, static], dim=-1)                         # [N, W, 13]
+        x = x.permute(1, 0, 2).reshape(W * N, -1)                    # W graphs stacked
+
+        offs = torch.arange(W, device=x.device).view(W, 1, 1) * N    # replicate the edges
+        ei = (d.edge_index.unsqueeze(0) + offs).permute(1, 0, 2).reshape(2, -1)
+
+        x = F.relu(self.conv1(x, ei))
+        for conv in self.convs:
+            x = F.dropout(x, self.dropout, self.training)
+            x = F.relu(conv(x, ei))
+
+        x = self.linear(x)                                           # [W*N, 2]
+        return x.view(W, N, -1).permute(1, 0, 2) 

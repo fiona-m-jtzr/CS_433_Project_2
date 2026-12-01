@@ -157,12 +157,8 @@ def build_constants(ds, device):
 
 
 def combined_loss(pred, d, consts, y_scale, penalty):
-    """
-    Mayeul 01/12/2026: computes masked MAE (defined in dataset.py), and adds Sondre's physical loss. 
-
-    data loss (masked MAE, normalised) + penalty * physics loss (normalised).
-    pred, d.y: [N, W, 2] normalised.  Returns total, data, physics.
-    """
+    """data loss (masked MAE, normalised) + penalty * physics loss (normalised).
+    pred, d.y: [N, W, 2] normalised.  Returns total, data, physics."""
     data = masked_mae(pred, d.y, d.target_mask)
     if penalty == 0:
         return data, data, torch.zeros_like(data)
