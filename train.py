@@ -16,7 +16,9 @@ Writes runs/<date>_<name>_w<window>/:
     model.pt      weights of the best epoch (lowest validation error)
     metrics.csv   loss and errors per epoch
     test.json     final test errors of the model and of the baseline, in kW / kvar
-and logs metrics, plots and the best model to Weights & Biases (see WANDB).
+and logs to Weights & Biases (see WANDB): one chart with training and validation loss
+per epoch, the validation MAE of P and Q, the baselines and test results as summary
+values, and the best model as an artifact.
 """
 import argparse
 import json
@@ -109,7 +111,7 @@ def mean_baseline(d):
 @torch.no_grad()
 def evaluate(model, loader, y_scale, device):
     """Mean absolute error on hidden values in kW / kvar, for model and baseline,
-    plus val_loss: the same error in scaled units, P and Q together, i.e. the same
+    plus val_MAE: the same error in scaled units, P and Q together, i.e. the same
     quantity as the training data loss."""
     model.eval()
     err_m = torch.zeros(2, device=device)
@@ -124,11 +126,11 @@ def evaluate(model, loader, y_scale, device):
         err_b += ((base - d.y).abs() * y_scale * m).sum((0, 1))
         err_s += ((pred - d.y).abs() * m).sum()
         n += m.sum((0, 1))
-    val_loss = (err_s / n.sum()).item()
+    val_MAE = (err_s / n.sum()).item()
     err_m, err_b = (err_m / n).tolist(), (err_b / n).tolist()
     return {"mae_p_kw": err_m[0], "mae_q_kvar": err_m[1],
             "base_mae_p_kw": err_b[0], "base_mae_q_kvar": err_b[1],
-            "val_loss": val_loss}
+            "val_MAE": val_MAE}
 
 
 def finite(d):
@@ -181,8 +183,6 @@ def main():
 
     wb = wandb.init(**WANDB, name=run.name, config=CFG, dir=str(run))
     try:
-        wb.define_metric("batch/step")
-        wb.define_metric("batch/*", step_metric="batch/step")
         wb.define_metric("epoch")
         wb.define_metric("epoch/*", step_metric="epoch")
         wb.config.update({"n_train_grids": len(train_grids), "n_val_grids": len(val_grids),
@@ -199,12 +199,11 @@ def main():
         model = ImputationGNN(hidden=CFG["hidden"], layers=CFG["layers"],
                               dropout=CFG["dropout"]).to(device)
         print(f"model: {sum(p.numel() for p in model.parameters()):,} parameters")
-        wandb.watch(model, log="gradients", log_freq=100)
 
         opt = torch.optim.Adam(model.parameters(), lr=CFG["lr"])
         sched = torch.optim.lr_scheduler.ReduceLROnPlateau(opt, factor=0.5, patience=2)
 
-        best, wait, history, global_step = float("inf"), 0, [], 0
+        best, wait, history = float("inf"), 0, []
         for epoch in range(1, CFG["epochs"] + 1):
             lam = CFG["penalty"] * min(1.0, epoch / max(CFG["penalty_warmup"], 1))
             model.train()
@@ -216,10 +215,6 @@ def main():
                 loss.backward()
                 torch.nn.utils.clip_grad_norm_(model.parameters(), 1.0)
                 opt.step()
-                global_step += 1
-                if global_step % 10 == 0:
-                    wandb.log({"batch/step": global_step, "batch/loss": loss.item(),
-                               "batch/data": data.item(), "batch/phys": phys.item()})
                 total += loss.item()
                 tot_data += data.item()
                 tot_phys += phys.item()
@@ -230,12 +225,32 @@ def main():
             if np.isfinite(score):
                 sched.step(score)
             history.append({"epoch": epoch, "train_loss": total / batches,
-                            "train_data": tot_data / batches, "train_phys": tot_phys / batches,
+                            "train_MAE": tot_data / batches, "train_phys": tot_phys / batches,
                             "lambda": lam, **v,
                             "lr": opt.param_groups[0]["lr"], "seconds": round(time.time() - t0)})
-            wandb.log({"epoch": epoch, **{f"epoch/{k}": x for k, x in history[-1].items() if k != "epoch"}})
+            if epoch == 1:                       # baselines do not change: report them once
+                wb.summary.update({f"val/{k}": v[k] for k in ("base_mae_p_kw", "base_mae_q_kvar")})
+            h = history[-1]
+            wandb.log({
+                "epoch": epoch,
+                **{f"epoch/{k}": h[k] for k in ("mae_p_kw", "mae_q_kvar", "train_phys", "lambda", "lr")},
+                "loss": wandb.plot.line_series(          # redrawn with all epochs so far
+                    xs=[e["epoch"] for e in history],
+                    ys=[[e["train_MAE"] for e in history], [e["val_MAE"] for e in history]],
+                    keys=["training", "validation"],
+                    title="Training and validation loss (masked MAE, scaled)", xname="epoch"),
+                    "train_loss_parts": wandb.plot.line_series(  # what the optimiser minimises, and its parts
+                    xs=[e["epoch"] for e in history],
+                    ys=[[e["train_loss"] for e in history],
+                        [e["train_MAE"] for e in history],
+                        [e["lambda"] * e["train_phys"] for e in history]],
+                    keys=["total", "data (MAE)", "physics (λ · residual)"],
+                    title="Training loss and its parts", xname="epoch"),
+
+
+            })
             pd.DataFrame(history).to_csv(run / "metrics.csv", index=False)
-            print(f"epoch {epoch:3d}  train {total / batches:.4f}  val {v['val_loss']:.4f}  "
+            print(f"epoch {epoch:3d}  train {total / batches:.4f}  val {v['val_MAE']:.4f}  "
                   f"val MAE P {v['mae_p_kw']:.3f} kW (baseline {v['base_mae_p_kw']:.3f})  "
                   f"Q {v['mae_q_kvar']:.3f} kvar (baseline {v['base_mae_q_kvar']:.3f})  "
                   f"{history[-1]['seconds']} s  data {tot_data / batches:.4f}  "
@@ -252,22 +267,6 @@ def main():
                 if wait >= CFG["patience"]:
                     print(f"no improvement for {wait} epochs, stopping")
                     break
-
-        # summary plots over all epochs
-        epochs = [h["epoch"] for h in history]
-        col = lambda k: [h[k] for h in history]
-        wb.log({
-            "plots/loss": wandb.plot.line_series(
-                xs=epochs, ys=[col("train_data"), col("val_loss")],
-                keys=["training (data loss)", "validation"],
-                title="Training vs. validation loss", xname="epoch"),
-            "plots/val_mae_p": wandb.plot.line_series(
-                xs=epochs, ys=[col("mae_p_kw"), col("base_mae_p_kw")],
-                keys=["model", "baseline"], title="Validation MAE P (kW)", xname="epoch"),
-            "plots/val_mae_q": wandb.plot.line_series(
-                xs=epochs, ys=[col("mae_q_kvar"), col("base_mae_q_kvar")],
-                keys=["model", "baseline"], title="Validation MAE Q (kvar)", xname="epoch"),
-        })
 
         model.load_state_dict(torch.load(run / "model.pt", map_location=device))
         t = evaluate(model, loaders["test"], y_scale, device)
