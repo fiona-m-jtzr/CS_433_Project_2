@@ -15,8 +15,8 @@ source "$(conda info --base)/etc/profile.d/conda.sh"
 conda activate smart_meters_test
 
 # --- where the data and the results live (read by config.py) ---
-export PRO_DIR=/scratch/$USER/<your folder>/processed
-export RUNS_DIR=/scratch/$USER/<your folder>/runs
+export PRO_DIR=/scratch/$USER/data/processed
+export RUNS_DIR=/scratch/$USER/runs
 
 nvidia-smi
 python train.py --batch_size 16 --epochs 40 --name gru-gnn-l40s "$@"
