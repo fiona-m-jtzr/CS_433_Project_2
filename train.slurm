@@ -11,8 +11,9 @@ set -euo pipefail
 
 # --- project and environment (adjust the paths) ---
 cd ~/CS_433_Project_2
-source "$(conda info --base)/etc/profile.d/conda.sh"
-conda activate smart_meters_test
+module purge
+module load gcc python                        
+source $HOME/venvs/smart_meters/bin/activate
 
 # --- where the data and the results live (read by config.py) ---
 export PRO_DIR=/scratch/$USER/data/processed
