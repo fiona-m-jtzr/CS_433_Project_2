@@ -154,17 +154,19 @@ class ImputationDataset(Dataset):
             phys = edge_attr[:, METER_EDGE] == 0             # meter edges stay all-zero
             edge_attr[phys, :4] = (edge_attr[phys, :4] - self.stats["e_mean"]) / self.stats["e_std"] # Normalization of edge features
 
-        return dict(x=x, x_static=g["x_static"], edge_index=g["edge_index"],
-                    edge_attr=edge_attr, y=target, target_mask=target_mask,
-                    grid=gi, t_end=t)
+            return dict(x=x, x_static=g["x_static"], edge_index=g["edge_index"],
+                edge_attr=edge_attr, y=target, target_mask=target_mask,
+                slack_pq=g["u"][win].astype(np.float32),      # Added slack_pq for the the physical loss
+                grid=gi, t_end=t)
 
     def get(self, i):
         s = self.sample(i)
         return Data(x=torch.from_numpy(s["x"]), x_static=torch.from_numpy(s["x_static"]),
-                    edge_index=torch.from_numpy(s["edge_index"]),
-                    edge_attr=torch.from_numpy(s["edge_attr"]),
-                    y=torch.from_numpy(s["y"]), target_mask=torch.from_numpy(s["target_mask"]),
-                    grid=s["grid"], t_end=s["t_end"])
+            edge_index=torch.from_numpy(s["edge_index"]),
+            edge_attr=torch.from_numpy(s["edge_attr"]),
+            y=torch.from_numpy(s["y"]), target_mask=torch.from_numpy(s["target_mask"]),
+            slack_pq=torch.from_numpy(s["slack_pq"]),
+            grid=s["grid"], t_end=s["t_end"])
 
     def __getitem__(self, i):
         return self.get(i) if torch is not None else self.sample(i)
