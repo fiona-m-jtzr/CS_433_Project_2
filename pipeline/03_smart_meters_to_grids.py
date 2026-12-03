@@ -12,11 +12,11 @@ Output, one folder per grid:
   results/<grid name>/meter_assignment.csv     which meter sits on which load / bus
   results/<grid name>/profiles_p_mw.parquet    P time series per load (MW)
   results/<grid name>/profiles_q_mvar.parquet  Q time series per load (Mvar)
-  results/<grid name>/observed_mask.parquet    True = real measurement, False = gap in the
-                                               original data (filled only for the power flow)
+  results/<grid name>/observed_mask.parquet    True = real measurement, False = gap in the original data (filled only for the power flow)
+  results/<grid name>/ts/res_bus/vm_pu.parquet      voltage (p.u.) at the meters' buses per step (ML target)
+  results/<grid name>/ts/res_ext_grid/p_mw.parquet  slack P per step, 
+  results/<grid name>/ts/res_ext_grid/q_mvar.parquet: slack Q (ML input)
   results/<grid name>/bus.csv, line.csv, ...   static grid physics (no P/Q dependence)
-  results/<grid name>/ts/res_ext_grid/p_mw.csv slack P/Q per step (ML input)
-  results/<grid name>/ts/res_trafo/p_lv_mw.csv trafo LV-side P/Q per step (alternative input)
 plus results/summary.csv with one line per grid.
 """
 import sys
@@ -233,13 +233,23 @@ def process_grid(grid_file, p_mw, q_mvar, observed, seed):
     # ML inputs: P/Q at the slack (external grid = substation measurement).
     # Positive = power supplied to the grid; includes all line losses.
     # The targets (P/Q per meter) are the profiles saved above.
+
     ts_dir = out / "ts"
-    ow = OutputWriter(net, output_path=str(ts_dir), output_file_type=".csv")
+    ow = OutputWriter(net, output_path=None)            # keep results in memory, write them below
     ow.log_variable("res_ext_grid", "p_mw")
     ow.log_variable("res_ext_grid", "q_mvar")
+    ow.log_variable("res_bus", "vm_pu", index=net.load.bus.unique())   # only buses with meters
     run_timeseries(net, time_steps=range(len(p_ts)))
- 
-    p_slack = pd.read_csv(ts_dir / "res_ext_grid" / "p_mw.csv", sep=";", index_col=0).sum(axis=1)
+
+    # one file per variable: ts/res_ext_grid/p_mw.parquet, ts/res_bus/vm_pu.parquet, ...
+    for key, df in ow.output.items():
+        if "." not in key:                              # skip pandapower's "Parameters" table
+            continue
+        table, var = key.split(".", 1)
+        (ts_dir / table).mkdir(parents=True, exist_ok=True)
+        df.rename(columns=str).to_parquet(ts_dir / table / f"{var}.parquet")
+
+    p_slack = ow.output["res_ext_grid.p_mw"].sum(axis=1)
     loss = p_slack.to_numpy() - p.sum(axis=1).to_numpy()
     info.update(p_slack_peak_mw=round(p_slack.max(), 4),
                 loss_share_pct=round(100 * loss.sum() / p.sum().sum(), 2))

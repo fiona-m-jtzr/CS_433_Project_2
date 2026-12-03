@@ -15,10 +15,12 @@ Writes runs/<date>_<name>_w<window>/:
     stats.npz     normalisation (needed to use the model later)
     model.pt      weights of the best epoch (lowest validation error)
     metrics.csv   loss and errors per epoch
-    test.json     final test errors of the model and of the baseline, in kW / kvar
+    test.json     final test errors of the model and of the baseline
+                  (P in kW, Q in kvar, V in % of nominal voltage)
 and logs to Weights & Biases (see WANDB): one chart with training and validation loss
-per epoch, the validation MAE of P and Q, the baselines and test results as summary
-values, and the best model as an artifact.
+per epoch, one with the training loss split into data and physics parts, the
+validation MAE of P, Q and V, the baselines and test results as summary values,
+and the best model as an artifact.
 """
 import argparse
 import json
@@ -102,22 +104,23 @@ def between(start, end):
 
 def mean_baseline(d):
     """Simple reference: every hidden value = the meter's mean of its visible values
-    in the same window. The model has to beat this to be useful."""
-    vals, vis = d.x[..., :2], d.x[..., 2:3]
+    in the same window (P, Q and V). The model has to beat this to be useful.
+    x = [P, Q, V, visible, calendar...]"""
+    vals, vis = d.x[..., :3], d.x[..., 3:4]
     mean = (vals * vis).sum(1, keepdim=True) / vis.sum(1, keepdim=True).clamp(min=1)
     return mean.expand_as(vals)
 
 
 @torch.no_grad()
 def evaluate(model, loader, y_scale, device):
-    """Mean absolute error on hidden values in kW / kvar, for model and baseline,
-    plus val_MAE: the same error in scaled units, P and Q together, i.e. the same
-    quantity as the training data loss."""
+    """Mean absolute error on hidden values, for model and baseline: P in kW, Q in kvar,
+    V in % of nominal voltage. Plus val_MAE: the same error in scaled units, all
+    channels together, i.e. the same quantity as the training data loss."""
     model.eval()
-    err_m = torch.zeros(2, device=device)
-    err_b = torch.zeros(2, device=device)
+    err_m = torch.zeros(3, device=device)
+    err_b = torch.zeros(3, device=device)
     err_s = torch.zeros((), device=device)
-    n = torch.zeros(2, device=device)
+    n = torch.zeros(3, device=device)
     for d in loader:
         d = d.to(device)
         pred, base = model(d), mean_baseline(d)
@@ -128,8 +131,8 @@ def evaluate(model, loader, y_scale, device):
         n += m.sum((0, 1))
     val_MAE = (err_s / n.sum()).item()
     err_m, err_b = (err_m / n).tolist(), (err_b / n).tolist()
-    return {"mae_p_kw": err_m[0], "mae_q_kvar": err_m[1],
-            "base_mae_p_kw": err_b[0], "base_mae_q_kvar": err_b[1],
+    return {"mae_p_kw": err_m[0], "mae_q_kvar": err_m[1], "mae_v_pct": 100 * err_m[2],
+            "base_mae_p_kw": err_b[0], "base_mae_q_kvar": err_b[1], "base_mae_v_pct": 100 * err_b[2],
             "val_MAE": val_MAE}
 
 
@@ -196,8 +199,10 @@ def main():
         )
         y_scale = torch.tensor(stats["y_scale"], device=device)
 
-        model = ImputationGNN(hidden=CFG["hidden"], layers=CFG["layers"],
-                              dropout=CFG["dropout"]).to(device)
+        s = train[0]                             # sizes from the data, so model and data always match
+        model = ImputationGNN(hidden=CFG["hidden"], layers=CFG["layers"], dropout=CFG["dropout"],
+                              in_dim=s.x.shape[-1], static_dim=s.x_static.shape[-1],
+                              edge_dim=s.edge_attr.shape[-1], out_dim=s.y.shape[-1]).to(device)
         print(f"model: {sum(p.numel() for p in model.parameters()):,} parameters")
 
         opt = torch.optim.Adam(model.parameters(), lr=CFG["lr"])
@@ -221,7 +226,7 @@ def main():
                 batches += 1
 
             v = evaluate(model, loaders["val"], y_scale, device)
-            score = v["mae_p_kw"] + v["mae_q_kvar"]
+            score = v["val_MAE"]                 # scaled, P, Q and V together (kW + kvar + % cannot be added)
             if np.isfinite(score):
                 sched.step(score)
             history.append({"epoch": epoch, "train_loss": total / batches,
@@ -229,30 +234,31 @@ def main():
                             "lambda": lam, **v,
                             "lr": opt.param_groups[0]["lr"], "seconds": round(time.time() - t0)})
             if epoch == 1:                       # baselines do not change: report them once
-                wb.summary.update({f"val/{k}": v[k] for k in ("base_mae_p_kw", "base_mae_q_kvar")})
+                wb.summary.update({f"val/{k}": v[k]
+                                   for k in ("base_mae_p_kw", "base_mae_q_kvar", "base_mae_v_pct")})
             h = history[-1]
             wandb.log({
                 "epoch": epoch,
-                **{f"epoch/{k}": h[k] for k in ("mae_p_kw", "mae_q_kvar", "train_phys", "lambda", "lr")},
+                **{f"epoch/{k}": h[k] for k in ("mae_p_kw", "mae_q_kvar", "mae_v_pct",
+                                                "train_phys", "lambda", "lr")},
                 "loss": wandb.plot.line_series(          # redrawn with all epochs so far
                     xs=[e["epoch"] for e in history],
                     ys=[[e["train_MAE"] for e in history], [e["val_MAE"] for e in history]],
                     keys=["training", "validation"],
                     title="Training and validation loss (masked MAE, scaled)", xname="epoch"),
-                    "train_loss_parts": wandb.plot.line_series(  # what the optimiser minimises, and its parts
+                "train_loss_parts": wandb.plot.line_series(  # what the optimiser minimises, and its parts
                     xs=[e["epoch"] for e in history],
                     ys=[[e["train_loss"] for e in history],
                         [e["train_MAE"] for e in history],
                         [e["lambda"] * e["train_phys"] for e in history]],
                     keys=["total", "data (MAE)", "physics (λ · residual)"],
                     title="Training loss and its parts", xname="epoch"),
-
-
             })
             pd.DataFrame(history).to_csv(run / "metrics.csv", index=False)
             print(f"epoch {epoch:3d}  train {total / batches:.4f}  val {v['val_MAE']:.4f}  "
                   f"val MAE P {v['mae_p_kw']:.3f} kW (baseline {v['base_mae_p_kw']:.3f})  "
                   f"Q {v['mae_q_kvar']:.3f} kvar (baseline {v['base_mae_q_kvar']:.3f})  "
+                  f"V {v['mae_v_pct']:.3f} % (baseline {v['base_mae_v_pct']:.3f})  "
                   f"{history[-1]['seconds']} s  data {tot_data / batches:.4f}  "
                   f"phys {tot_phys / batches:.4f}  λ {lam:.3f}")
 
@@ -283,7 +289,8 @@ def main():
         wb.log_artifact(art, aliases=["best"])
 
         print(f"\nTEST  MAE P {t['mae_p_kw']:.3f} kW (baseline {t['base_mae_p_kw']:.3f}), "
-              f"Q {t['mae_q_kvar']:.3f} kvar (baseline {t['base_mae_q_kvar']:.3f})")
+              f"Q {t['mae_q_kvar']:.3f} kvar (baseline {t['base_mae_q_kvar']:.3f}), "
+              f"V {t['mae_v_pct']:.3f} % (baseline {t['base_mae_v_pct']:.3f})")
         print(f"results in {run}")
 
     except BaseException:

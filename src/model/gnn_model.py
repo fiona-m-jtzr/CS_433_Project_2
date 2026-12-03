@@ -37,10 +37,10 @@ class ImputationGNN(nn.Module):
     1.Embedding: transformation of dynamic and static (no time evolution) information into a hidden dimension embedding
     2.GRU: Learning time dependencies
     3.GNN: Gathers information from neighbors with message passing.
-    4.Head: output prediction of dimension 2 (p, q values)
+    4.Head: output prediction of dimension 3 (p, q and v values)
     """
     def __init__(self, hidden=64, layers=3, dropout=0.1,
-                 in_dim=9, static_dim=4, edge_dim=7, out_dim=2):
+                 in_dim=10, static_dim=4, edge_dim=7, out_dim=3):
         super().__init__()
         self.embed = nn.Sequential(
             nn.Linear(in_dim + static_dim, hidden), nn.GELU(),
@@ -54,14 +54,14 @@ class ImputationGNN(nn.Module):
             [EdgeMessageLayer(hidden, edge_dim, dropout) for _ in range(layers)]
         )
         self.head = nn.Sequential(
-            nn.Linear(3 * hidden, hidden), nn.GELU(), nn.Dropout(dropout),   # 2*hidden now
+            nn.Linear(3 * hidden, hidden), nn.GELU(), nn.Dropout(dropout),   # [node, grid mean, slack] = 3 * hidden
             nn.Linear(hidden, out_dim),
         )
 
     def forward(self, d):
         N, W, _ = d.x.shape
         static = d.x_static.unsqueeze(1).expand(-1, W, -1)           # Copies static variables to dimension [N, W, 4]
-        h = self.embed(torch.cat([d.x, static], dim=-1))             # Embbeds dynamic and static varaibles : [N, W, 13] -> [N, W, H]
+        h = self.embed(torch.cat([d.x, static], dim=-1))             # Embbeds dynamic and static varaibles : [N, W, 14] -> [N, W, H]
 
         h, _ = self.gru(h)                                           # Learns temporal dependencies, per node
                                                                      # For instance, a node value can depend on tk-1, tk-2, etc. 

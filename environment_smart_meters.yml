@@ -17,3 +17,4 @@ dependencies:
       - remotezip==0.12.6
       - torch
       - torch_geometric
+      - wandb

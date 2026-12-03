@@ -130,12 +130,12 @@ def combined_loss(pred, d, consts, y_scale, penalty):
     for b in range(B):
         c = consts[int(d.grid[b])]
         idx = d.ptr[b] + c["ln"]                                   # load nodes, in column order of y
-        p = (pred[idx] * y_scale).transpose(0, 1)                  # [W, L, 2] kW / kvar
-        t = (d.y[idx] * y_scale).transpose(0, 1)
-        vis = (d.x[idx, :, 2] > 0.5).T                             # [W, L] model saw this value
-        full = torch.where(vis.unsqueeze(-1), t, p)                # truth where visible, else prediction
-        P_full, Q_full = full.unbind(-1)
-        n_hidden = (~vis).sum(-1)                                  # [W]
+        p = (pred[idx, :, :2] * y_scale[:2]).transpose(0, 1)       # [W, L, 2] kW / kvar (V not used)
+        t = (d.y[idx, :, :2] * y_scale[:2]).transpose(0, 1)
+        hid = d.target_mask[idx].T                                 # [W, L] hidden on purpose
+        full = torch.where(hid.unsqueeze(-1), p, t)                # prediction where hidden, else stored value
+        n_hidden = hid.sum(-1)                                     # [W]
+        P_full, Q_full = full.unbind(-1)             # [W, L, 2] kW / kvar
         phys = phys + physics_loss(P_full, Q_full, slack[b, :, 0], slack[b, :, 1],
                                    c["D"], c["R"], c["X"], c["V"], c["Qc"],
                                    n_hidden, y_scale[0], y_scale[1])
