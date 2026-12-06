@@ -20,4 +20,4 @@ export PRO_DIR=/scratch/$USER/data/processed
 export RUNS_DIR=/scratch/$USER/runs
 
 nvidia-smi
-python train.py --batch_size 16 --epochs 40 --name gru-gnn-l40s "$@"
+python train.py --batch_size 4 --epochs 40 --name grin-l40s "$@"

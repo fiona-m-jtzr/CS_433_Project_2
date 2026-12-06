@@ -40,7 +40,9 @@ from torch_geometric.loader import DataLoader
 from config import PRO_DIR, RUNS_DIR, SEED
 from src.data.dataset import GapConfig, ImputationDataset, fit_stats
 from src.model.gnn_model import ImputationGNN
+from src.model.GRIN import ImputationGRIN
 from src.physics.physics_loss import combined_loss, build_constants
+from src.data.dataset import masked_mae
 
 WANDB = dict(
     entity="CS-433",
@@ -67,6 +69,9 @@ CFG = dict(
     seed=SEED,
     penalty=0.1,            # weight of the physics loss (lambda)
     penalty_warmup=3,       # epochs over which lambda rises from 0 to penalty
+    model="gnn",            # "gnn" (GRU + MP layers) or "grin" (unidirectional GRIN)
+    kernel_size=2,          # GRIN: hops per time step in the GRU gates
+    decoder_order=1,        # GRIN: hops in the spatial decoder
 )
 
 
@@ -199,10 +204,15 @@ def main():
         )
         y_scale = torch.tensor(stats["y_scale"], device=device)
 
-        s = train[0]                             # sizes from the data, so model and data always match
-        model = ImputationGNN(hidden=CFG["hidden"], layers=CFG["layers"], dropout=CFG["dropout"],
-                              in_dim=s.x.shape[-1], static_dim=s.x_static.shape[-1],
-                              edge_dim=s.edge_attr.shape[-1], out_dim=s.y.shape[-1]).to(device)
+        s = train[0]
+        sizes = dict(in_dim=s.x.shape[-1], static_dim=s.x_static.shape[-1], edge_dim=s.edge_attr.shape[-1], out_dim=s.y.shape[-1])
+        if CFG["model"] == "grin":
+            model = ImputationGRIN(hidden=CFG["hidden"], layers=CFG["layers"], dropout=CFG["dropout"],
+                                   kernel_size=CFG["kernel_size"], decoder_order=CFG["decoder_order"],
+                                   **sizes).to(device)
+        else:
+            model = ImputationGNN(hidden=CFG["hidden"], layers=CFG["layers"], dropout=CFG["dropout"],
+                                  **sizes).to(device)
         print(f"model: {sum(p.numel() for p in model.parameters()):,} parameters")
 
         opt = torch.optim.Adam(model.parameters(), lr=CFG["lr"])
@@ -215,7 +225,12 @@ def main():
             t0, total, tot_data, tot_phys, batches = time.time(), 0.0, 0.0, 0.0, 0
             for d in loaders["train"]:
                 d = d.to(device)
-                loss, data, phys = combined_loss(model(d), d, consts, y_scale, lam)
+                if CFG["model"] == "grin":
+                    imp, first = model(d, return_all=True)
+                    loss, data, phys = combined_loss(imp, d, consts, y_scale, lam)
+                    loss = loss + masked_mae(first, d.y, d.target_mask)   # first stage, as in GRIN
+                else:
+                    loss, data, phys = combined_loss(model(d), d, consts, y_scale, lam)
                 opt.zero_grad()
                 loss.backward()
                 torch.nn.utils.clip_grad_norm_(model.parameters(), 1.0)
