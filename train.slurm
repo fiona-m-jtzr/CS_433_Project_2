@@ -1,10 +1,10 @@
 #!/bin/bash
-#SBATCH --job-name=gru-gnn
+#SBATCH --job-name=power_grid
 #SBATCH --partition=l40s
 #SBATCH --gpus=1
 #SBATCH --cpus-per-task=8
 #SBATCH --mem=40G
-#SBATCH --time=06:00:00
+#SBATCH --time=12:00:00
 #SBATCH --output=logs/%x_%j.out
 
 set -euo pipefail

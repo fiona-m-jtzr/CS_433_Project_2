@@ -38,11 +38,10 @@ import wandb
 from torch_geometric.loader import DataLoader
 
 from config import PRO_DIR, RUNS_DIR, SEED
-from src.data.dataset import GapConfig, ImputationDataset, fit_stats
+from src.data.dataset import GapConfig, ImputationDataset, fit_stats, masked_mae
 from src.model.gnn_model import ImputationGNN
 from src.model.GRIN import ImputationGRIN
 from src.physics.physics_loss import combined_loss, build_constants
-from src.data.dataset import masked_mae
 
 WANDB = dict(
     entity="CS-433",
@@ -58,6 +57,9 @@ CFG = dict(
     layers=3,
     dropout=0.1,
     lr=1e-3,
+    lr_schedule="cosine",
+    lr_min=1e-4,            # cosine: final learning rate 
+    grad_clip=5.0,          # max gradient norm
     batch_size=4,           # windows (grids) per batch
     workers=0,              # CPU processes preparing batches (use 8 on the cluster)
     epochs=5,
@@ -72,6 +74,7 @@ CFG = dict(
     model="gnn",            # "gnn" (GRU + MP layers) or "grin" (unidirectional GRIN)
     kernel_size=2,          # GRIN: hops per time step in the GRU gates
     decoder_order=1,        # GRIN: hops in the spatial decoder
+    first_stage_weight=1.0, # GRIN: weight of the loss on the first-stage predictions
 )
 
 
@@ -216,24 +219,29 @@ def main():
         print(f"model: {sum(p.numel() for p in model.parameters()):,} parameters")
 
         opt = torch.optim.Adam(model.parameters(), lr=CFG["lr"])
-        sched = torch.optim.lr_scheduler.ReduceLROnPlateau(opt, factor=0.5, patience=2)
+        if CFG["lr_schedule"] == "cosine":
+            sched = torch.optim.lr_scheduler.CosineAnnealingLR(opt, T_max=CFG["epochs"], eta_min=CFG["lr_min"])
+        else:
+            sched = torch.optim.lr_scheduler.ReduceLROnPlateau(opt, factor=0.5, patience=2)
 
         best, wait, history = float("inf"), 0, []
         for epoch in range(1, CFG["epochs"] + 1):
             lam = CFG["penalty"] * min(1.0, epoch / max(CFG["penalty_warmup"], 1))
             model.train()
-            t0, total, tot_data, tot_phys, batches = time.time(), 0.0, 0.0, 0.0, 0
+            t0, total, tot_data, tot_phys, tot_first, batches = time.time(), 0.0, 0.0, 0.0, 0.0, 0
             for d in loaders["train"]:
                 d = d.to(device)
                 if CFG["model"] == "grin":
                     imp, first = model(d, return_all=True)
                     loss, data, phys = combined_loss(imp, d, consts, y_scale, lam)
-                    loss = loss + masked_mae(first, d.y, d.target_mask)   # first stage, as in GRIN
+                    first_loss = masked_mae(first, d.y, d.target_mask)   # first stage, as in GRIN
+                    loss = loss + CFG["first_stage_weight"] * first_loss
+                    tot_first += first_loss.item()
                 else:
                     loss, data, phys = combined_loss(model(d), d, consts, y_scale, lam)
                 opt.zero_grad()
                 loss.backward()
-                torch.nn.utils.clip_grad_norm_(model.parameters(), 1.0)
+                torch.nn.utils.clip_grad_norm_(model.parameters(), CFG["grad_clip"])
                 opt.step()
                 total += loss.item()
                 tot_data += data.item()
@@ -242,12 +250,15 @@ def main():
 
             v = evaluate(model, loaders["val"], y_scale, device)
             score = v["val_MAE"]                 # scaled, P, Q and V together (kW + kvar + % cannot be added)
-            if np.isfinite(score):
-                sched.step(score)
+            if CFG["lr_schedule"] == "cosine":
+                sched.step()                         # fixed schedule, once per epoch
+            elif np.isfinite(score):
+                sched.step(score)   
             history.append({"epoch": epoch, "train_loss": total / batches,
-                            "train_MAE": tot_data / batches, "train_phys": tot_phys / batches,
-                            "lambda": lam, **v,
-                            "lr": opt.param_groups[0]["lr"], "seconds": round(time.time() - t0)})
+                "train_MAE": tot_data / batches, "train_phys": tot_phys / batches,
+                "train_first": tot_first / batches,
+                "lambda": lam, **v,
+                "lr": opt.param_groups[0]["lr"], "seconds": round(time.time() - t0)})
             if epoch == 1:                       # baselines do not change: report them once
                 wb.summary.update({f"val/{k}": v[k]
                                    for k in ("base_mae_p_kw", "base_mae_q_kvar", "base_mae_v_pct")})
@@ -255,7 +266,7 @@ def main():
             wandb.log({
                 "epoch": epoch,
                 **{f"epoch/{k}": h[k] for k in ("mae_p_kw", "mae_q_kvar", "mae_v_pct",
-                                                "train_phys", "lambda", "lr")},
+                                "train_phys", "train_first", "lambda", "lr")},
                 "loss": wandb.plot.line_series(          # redrawn with all epochs so far
                     xs=[e["epoch"] for e in history],
                     ys=[[e["train_MAE"] for e in history], [e["val_MAE"] for e in history]],
@@ -265,8 +276,9 @@ def main():
                     xs=[e["epoch"] for e in history],
                     ys=[[e["train_loss"] for e in history],
                         [e["train_MAE"] for e in history],
-                        [e["lambda"] * e["train_phys"] for e in history]],
-                    keys=["total", "data (MAE)", "physics (λ · residual)"],
+                        [e["lambda"] * e["train_phys"] for e in history],
+                        [CFG["first_stage_weight"] * e["train_first"] for e in history]],
+                    keys=["total", "data (MAE)", "physics (λ · residual)", "first stage (GRIN)"],
                     title="Training loss and its parts", xname="epoch"),
             })
             pd.DataFrame(history).to_csv(run / "metrics.csv", index=False)
