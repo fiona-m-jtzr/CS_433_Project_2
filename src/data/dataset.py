@@ -11,16 +11,17 @@ Every meter value in a window is in exactly one of three groups:
     hidden        (observed, hidden for training)    -> TARGET (loss is computed only here)
 
 A sample (PyG Data object), N = nodes, W = window, E = edges:
-    x            [N, W, 9]  per node and time step:
-                            [P, Q, visible, 6 calendar features]
-                            meter nodes: own values where visible, else 0
-                            slack node : substation P, Q (if use_slack), visible = 1
-                            bus nodes  : 0, visible = 0
+    x            [N, W, 10] per node and time step:
+                                [P, Q, V, visible, 6 calendar features]
+                                meter nodes: own values where visible, else 0
+                                slack node : substation P, Q (if use_slack), V = 0, visible = 1
+                                bus nodes  : 0, visible = 0
     x_static     [N, 4]     [is_bus, is_meter, is_slack, voltage_kV]
     edge_index   [2, E]
     edge_attr    [E, 7]     R, X, B, I_max (standardised) + edge type one-hot
-    y            [N, W, 2]  true P, Q (meter nodes; 0 elsewhere)
+    y            [N, W, 3]  true P, Q, V (meter nodes; 0 elsewhere)
     target_mask  [N, W]     True = hidden real value -> compute the loss here
+                            (P, Q and V are hidden together)
 
 Values are divided by scale factors from the TRAINING set (fit_stats). Multiply
 predictions by stats["y_scale"] to get kW / kvar back (to_physical).
@@ -122,30 +123,34 @@ class ImputationDataset(Dataset):
         gi, t = self.index[i]
         g, W = self.grids[gi], self.W
         win = slice(t - W + 1, t + 1)
-        y = g["y"][win]                                  # [W, L, 2]
+        y = g["y"][win]                                  # [W, L, C]: P, Q (, V)
         obs = g["observed"][win]                         # [W, L]
 
         rng = np.random.default_rng([self.seed, i]) if self.fixed_gaps else self.rng
         hidden = make_gaps(obs, self.gaps, rng)          # [W, L]  -> targets
         visible = obs & ~hidden                          # [W, L]  -> inputs
 
-        N, ln = len(g["x_static"]), g["load_nodes"]
-        y_scale = self.stats["y_scale"] if self.stats else np.ones(2, np.float32) # This is for normalization, else Q which has smaller values would get less attention!!
+        N, ln, C = len(g["x_static"]), g["load_nodes"], y.shape[-1]
+        y_scale = self.stats["y_scale"] if self.stats else np.ones(C, np.float32)
+        y_shift = self.stats["y_shift"] if self.stats else np.zeros(C, np.float32)
         u_scale = self.stats["u_scale"] if self.stats else np.ones(2, np.float32)
 
-        values = np.zeros((N, W, 2), np.float32)
-        vis = np.zeros((N, W, 1), np.float32)
-        values[ln] = (np.where(visible[..., None], y, 0) / y_scale).transpose(1, 0, 2)
+        y_n = (y - y_shift) / y_scale                    
+        y_in = np.where(visible[..., None], y_n, 0)      # inputs: hidden -> 0 (P, Q, V)
+
+        values = np.zeros((N, W, 3), np.float32)         # P, Q, V              
+        vis = np.zeros((N, W, 1), np.float32)            # visible flag
+        values[ln] = y_in.transpose(1, 0, 2)
         vis[ln, :, 0] = visible.T
         if self.use_slack:
             sn = int(g["slack_node"])
-            values[sn] = g["u"][win] / u_scale
+            values[sn, :, :2] = g["u"][win] / u_scale    # substation P, Q; V stays 0 as constant -> not important for learning
             vis[sn, :, 0] = 1
         cal = np.broadcast_to(g["cal"][win], (N, W, g["cal"].shape[1]))
         x = np.concatenate([values, vis, cal], axis=-1).astype(np.float32)
 
-        target = np.zeros((N, W, 2), np.float32)
-        target[ln] = (y / y_scale).transpose(1, 0, 2)
+        target = np.zeros((N, W, C), np.float32)
+        target[ln] = y_n.transpose(1, 0, 2)
         target_mask = np.zeros((N, W), bool)
         target_mask[ln] = hidden.T
 
@@ -155,16 +160,18 @@ class ImputationDataset(Dataset):
             edge_attr[phys, :4] = (edge_attr[phys, :4] - self.stats["e_mean"]) / self.stats["e_std"] # Normalization of edge features
 
         return dict(x=x, x_static=g["x_static"], edge_index=g["edge_index"],
-                    edge_attr=edge_attr, y=target, target_mask=target_mask,
-                    grid=gi, t_end=t)
+            edge_attr=edge_attr, y=target, target_mask=target_mask,
+            slack_pq=g["u"][win].astype(np.float32),      # Added slack_pq for the the physical loss
+            grid=gi, t_end=t)
 
     def get(self, i):
         s = self.sample(i)
         return Data(x=torch.from_numpy(s["x"]), x_static=torch.from_numpy(s["x_static"]),
-                    edge_index=torch.from_numpy(s["edge_index"]),
-                    edge_attr=torch.from_numpy(s["edge_attr"]),
-                    y=torch.from_numpy(s["y"]), target_mask=torch.from_numpy(s["target_mask"]),
-                    grid=s["grid"], t_end=s["t_end"])
+            edge_index=torch.from_numpy(s["edge_index"]),
+            edge_attr=torch.from_numpy(s["edge_attr"]),
+            y=torch.from_numpy(s["y"]), target_mask=torch.from_numpy(s["target_mask"]),
+            slack_pq=torch.from_numpy(s["slack_pq"]),
+            grid=s["grid"], t_end=s["t_end"])
 
     def __getitem__(self, i):
         return self.get(i) if torch is not None else self.sample(i)
@@ -179,21 +186,24 @@ def fit_stats(ds):
         us.append(g["u"][ok])
         es.append(g["edge_attr"][g["edge_attr"][:, METER_EDGE] == 0, :4])
     ys, us, es = np.concatenate(ys), np.concatenate(us), np.concatenate(es)
-    # values are scaled, not centred, so that 0 kW stays 0
+    # P, Q: scaled only, so that 0 kW stays 0; V: also centred
+    shift = np.zeros(ys.shape[1], np.float32)
+    shift[2:] = ys[:, 2:].mean(0)
     return {"y_scale": (ys.std(0) + 1e-6).astype(np.float32),
+            "y_shift": shift,
             "u_scale": (us.std(0) + 1e-6).astype(np.float32),
             "e_mean": es.mean(0).astype(np.float32),
             "e_std": (es.std(0) + 1e-6).astype(np.float32)}
 
 
 def to_physical(values, stats):
-    """Scaled P, Q (last dim = 2) -> kW, kvar."""
-    return values * stats["y_scale"] # Undo normalization to get real physical value
+    """Scaled P, Q , V -> kW, kvar , p.u."""
+    return values * stats["y_scale"] + stats.get("y_shift", 0)
 
 
 def masked_mae(pred, target, mask):
     """Mean absolute error over the hidden values only (torch tensors).
-    pred, target: [N, W, 2]; mask: [N, W]."""
+    pred, target: [N, W, 3]; mask: [N, W]."""
     m = mask.unsqueeze(-1).expand_as(target)
     return (pred - target).abs()[m].mean()
 

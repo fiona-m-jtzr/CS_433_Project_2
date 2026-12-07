@@ -1,47 +1,41 @@
 """
-Turn the output of run_grid_timeseries.py into training data.
+Turn the output of step 3 (03_smart_meters_to_grids.py) into training data.
 
 One graph per grid (topology and impedances do not change over time), with time
-series attached. A training sample is (grid, time step).
+series attached. A training sample is (grid, time window).
 
 Nodes
-  - one node per bus that is supplied from the slack
+  - one node per bus that is supplied from the slack (LV busbar)
   - one node per load (= smart meter), connected to its bus by an edge of type "load"
     -> predictions are made per meter, even if several meters share a bus
 Edges (both directions)
-  - active lines, active transformers, closed bus-bus switches, load connections
-  - edge_attr = [r_ohm, x_ohm, b_us, i_max_ka, one-hot type (line, trafo, switch, load)]
+  - active lines, closed bus-bus switches, load connections
+  - edge_attr = [r_ohm, x_ohm, b_us, i_max_ka, one-hot type (line, switch, load)]
 Node features (static)
-  - [is_bus, is_load, is_slack, vn_kv] (+ optional nominal load size, see USE_NOMINAL_LOAD)
+  - [is_bus, is_load, is_slack, vn_kv]
 Inputs per time step
-  - slack P, Q (substation measurement)                  -> u[t]  (2 values)
-  - calendar features (hour, weekday, day of year, sin/cos) -> cal[t] (6 values)
+  - slack P, Q (substation measurement at the LV busbar, incl. losses) -> u[t]   (2 values)
+  - calendar features (hour, weekday, day of year, sin/cos)          -> cal[t] (6 values)
 Targets per time step
-  - P, Q of every load node, in kW / kvar                -> y[t, load, 2]
+  - P, Q and voltage of every load node, in kW / kvar / p.u.         -> y[t, load, 3]
   - observed[t, load]: True = real measurement, False = gap in the original data
-    (y holds a filled value there; never use it as ground truth)
 
-Output: data/<grid name>.npz, one file per grid. dataset.py loads them.
+Output: <PRO_DIR>/<grid name>.npz, one file per grid. dataset.py loads them.
 """
+import shutil
 import sys
 from collections import deque
 from pathlib import Path
 
 import numpy as np
 import pandas as pd
-import shutil
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))   # project root
 from config import SIM_DIR as RESULTS_DIR, PRO_DIR as OUT_DIR
-     
-FREQ_HZ = 50 # constant in Swiss power grids
+
+FREQ_HZ = 50                  # constant in Swiss power grids
 
 EDGE_TYPES = ["line", "switch", "load"]
-
-
-def read_ts(path):
-    """OutputWriter csv (sep=';', index = time step) -> DataFrame."""
-    return pd.read_csv(path, sep=";", index_col=0)
 
 
 def onehot(kind):
@@ -65,6 +59,11 @@ def reachable(n_nodes, edges, start):
     return seen
 
 
+def read_ts(folder, table, var):
+    """One result table of the power flow (step 3): rows = time steps, columns = elements."""
+    return pd.read_parquet(folder / "ts" / table / f"{var}.parquet")
+
+
 def build_grid(folder):
     bus = pd.read_csv(folder / "bus.csv", index_col=0)
     line = pd.read_csv(folder / "line.csv", index_col=0)
@@ -75,23 +74,20 @@ def build_grid(folder):
     if "in_service" in bus:
         bus = bus[bus.in_service.astype(bool)]                    # drops the switched-off MV bus
 
-    meas_bus = int(ext.bus.iloc[0])                               # root of the graph
+    slack_bus = int(ext.bus.iloc[0])                              # root of the graph
     bus_pos = {b: i for i, b in enumerate(bus.index)}
     n_bus = len(bus_pos)
-    if "in_service" in bus:
-        bus = bus[bus.in_service.astype(bool)]
 
     # ---- edges between buses -------------------------------------------------
     edges, attrs = [], []
 
-    # Only lines where both buses are inside the network are added !
     def add(a, b, r, x, bsh, imax, kind):
+        """Add an edge, but only if both buses are part of the (LV) network."""
         if a in bus_pos and b in bus_pos:
             edges.append((bus_pos[a], bus_pos[b]))
             attrs.append(np.r_[r, x, bsh, imax, onehot(kind)].astype(np.float32))
 
-    # Check if lines are active, only active ones are considered, we check for parallel edges which are combined into one edge
-    # We add the physical properties of the cable
+    # active lines only; `parallel` identical cables act as one edge with the combined values
     for l in line[line.active.astype(bool)].itertuples():
         par = getattr(l, "parallel", 1) or 1
         add(l.from_bus, l.to_bus,
@@ -106,7 +102,6 @@ def build_grid(folder):
             add(s.bus, s.element, getattr(s, "z_ohm", 0.0), 0.0, 0.0, 0.0, "switch")
 
     # ---- keep only what is supplied from the slack -------------------------
-    slack_bus = meas_bus
     supplied = reachable(n_bus, edges, bus_pos[slack_bus])
     n_unsupplied = n_bus - len(supplied)
 
@@ -137,11 +132,15 @@ def build_grid(folder):
     edge_index = np.concatenate([edge_index, edge_index[::-1]], axis=1)   # undirected
     edge_attr = np.concatenate([edge_attr, edge_attr])
 
-    # ---- time series -----------------------------------------------------------
+    # ---- time series: meters -------------------------------------------------
     p = pd.read_parquet(folder / "profiles_p_mw.parquet")
     q = pd.read_parquet(folder / "profiles_q_mvar.parquet")
     cols = [str(l) for l in loads]
-    y = np.stack([p[cols].to_numpy(), q[cols].to_numpy()], axis=-1) * 1000   # MW -> kW
+    v = read_ts(folder, "res_bus", "vm_pu")[[str(load_bus.bus[l]) for l in loads]].to_numpy()
+    y = np.stack([p[cols].to_numpy() * 1000,        # P, MW -> kW
+                  q[cols].to_numpy() * 1000,        # Q, Mvar -> kvar
+                  v],                               # V, p.u. (no conversion)
+                 axis=-1)                           # [T, loads, 3]
     T = len(p)
 
     mask_file = folder / "observed_mask.parquet"
@@ -151,11 +150,17 @@ def build_grid(folder):
         print(f"    {folder.name}: no observed_mask.parquet, treating all values as measured")
         observed = np.ones((T, len(cols)), dtype=bool)
 
-   
-    
-    u_p = read_ts(folder / "ts/res_ext_grid/p_mw.csv").sum(axis=1)
-    u_q = read_ts(folder / "ts/res_ext_grid/q_mvar.csv").sum(axis=1)
-    u = np.stack([u_p.to_numpy()[:T], u_q.to_numpy()[:T]], axis=-1) * 1000
+    # ---- time series: substation measurement (slack at the LV busbar) --------
+    # positive = power supplied to the grid = sum of all loads + line losses
+    u_p = read_ts(folder, "res_ext_grid", "p_mw").sum(axis=1).to_numpy()
+    u_q = read_ts(folder, "res_ext_grid", "q_mvar").sum(axis=1).to_numpy()
+    u = np.stack([u_p, u_q], axis=-1) * 1000                                # MW -> kW
+
+    if not (len(u) == len(v) == T):
+        raise ValueError(f"length mismatch: profiles {T}, slack {len(u)}, voltage {len(v)} steps "
+                         "(old results from step 3, or a different MAX_STEPS?)")
+    if np.isnan(v).any() or np.isnan(u).any():
+        raise ValueError("NaN in the power-flow results (did the power flow fail for some steps?)")
 
     ts = pd.DatetimeIndex(p.index).tz_convert("Europe/Zurich")      # local time drives behaviour
     hour = ts.hour + ts.minute / 60
@@ -167,12 +172,16 @@ def build_grid(folder):
     meters = pd.read_csv(folder / "meter_assignment.csv").set_index("load").meter_id
     info = dict(nodes=n_nodes, buses=n_bus, loads=len(loads), edges=edge_index.shape[1] // 2,
                 steps=T, unsupplied_buses=n_unsupplied, dropped_loads=n_dropped_loads,
-                gap_share_pct=round(100 * (1 - observed.mean()), 3))
+                gap_share_pct=round(100 * (1 - observed.mean()), 3),
+                v_min_pu=round(float(v.min()), 4), v_max_pu=round(float(v.max()), 4))
     return dict(
-        x_static=x, edge_index=edge_index, edge_attr=edge_attr,
+        x_static=x, edge_index=edge_index, 
+        edge_attr=edge_attr,
         load_nodes=np.array(load_nodes, dtype=np.int64),
         slack_node=np.int64(bus_pos[slack_bus]),
-        u=u.astype(np.float32), cal=cal.astype(np.float32), y=y.astype(np.float32),
+        u=u.astype(np.float32), 
+        cal=cal.astype(np.float32),
+        y=y.astype(np.float32),
         observed=observed,
         timestamps=p.index.astype(str).to_numpy(),
         load_ids=np.array(loads), meter_ids=meters.reindex(loads).astype(str).to_numpy(),
@@ -193,8 +202,8 @@ def main():
         rows.append({"grid": f.name, **info})
         warn = (f"  ({info['dropped_loads']} loads on unsupplied buses dropped)"
                 if info["dropped_loads"] else "")
-        print(f"{f.name}: {info['nodes']} nodes, {info['edges']} edges, "
-              f"{info['loads']} loads, {info['steps']} steps{warn}")
+        print(f"{f.name}: {info['nodes']} nodes, {info['edges']} edges, {info['loads']} loads, "
+              f"{info['steps']} steps, V {info['v_min_pu']:.3f}..{info['v_max_pu']:.3f} pu{warn}")
     pd.DataFrame(rows).to_csv(OUT_DIR / "grids.csv", index=False)
     shutil.copy(RESULTS_DIR / "splits.json", OUT_DIR / "splits.json")
 

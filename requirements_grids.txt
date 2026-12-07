@@ -1,0 +1,6 @@
+numpy<2
+openpyxl
+pandapower>=2.14,<3
+pandas>=2,<3
+numba
+remotezip==0.12.6

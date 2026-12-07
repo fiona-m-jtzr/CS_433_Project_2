@@ -1,12 +1,12 @@
 from pathlib import Path
+import os
 
 ROOT = Path(__file__).resolve().parent
-DATA = ROOT / "data"
 
-METER_DIR     = DATA / "raw" / "smart_meters"          
-GRID_JSON_DIR = DATA / "raw" / "grids_json"       
-SIM_DIR       = DATA / "simulation"     
-PRO_DIR       = DATA / "processed"      
-RUNS_DIR      = ROOT / "runs"
+METER_DIR     = Path(os.environ.get("METER_DIR", ROOT / "data" / "raw" / "smart_meters"))          
+GRID_JSON_DIR = Path(os.environ.get("GRID_JSON_DIR", ROOT / "data" / "raw" / "grids"))       
+SIM_DIR       = Path(os.environ.get("SIM_DIR", ROOT / "data"  / "simulation"))     
+PRO_DIR       = Path(os.environ.get("PRO_DIR", ROOT / "data"  / "processed"))      
+RUNS_DIR      = Path(os.environ.get("RUNS_DIR", ROOT / "data"  / "runs"))
 
 SEED = 4
