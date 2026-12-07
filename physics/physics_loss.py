@@ -25,6 +25,7 @@ def build_grid_matrices(net, load_ids):
     lines = net.line
     line_ids = list(lines.index)
 
+    #D: Which line supply which load 
     # For each load, find the path from the substation and set D[e, k] = 1
     # for every line e on that path (all other entries stay 0)
     D = np.zeros((len(line_ids), len(load_ids)))
@@ -71,9 +72,11 @@ def power_balance_residual(P_load, Q_load, P_slack, Q_slack, D, R, X, V, Q_cable
         r_Q: torch tensor of shape=(T, ), Residual = Q_slack - sum of loads - line losses + Q_cable in kvar
     """
 
+    #Power flowing in the line at time step t 
     P_line = P_load @ D.to(P_load).T
     Q_line = Q_load @ D.to(P_load).T
 
+    #Current in the line 
     I2 = (P_line**2 + Q_line**2) / (3 * V.to(P_load)**2) # I^2 in A^2
     P_loss = (3 * R.to(P_load) * I2).sum(axis=-1) / 1000
     Q_loss = (3 * X.to(P_load) * I2).sum(axis=-1) / 1000
@@ -86,7 +89,7 @@ def power_balance_residual(P_load, Q_load, P_slack, Q_slack, D, R, X, V, Q_cable
 
 
 def physics_loss(P_load, Q_load, P_slack, Q_slack, D, R, X, V, Q_cable, n_hidden):
-    """Compute the physics loss: mean squared power balance residual per hidden load.
+    """Compute the physics loss: mean squared power balance residual per hidden load 
 
     Args:
         P_load: torch tensor of shape=(T, K), active power of each load in kW
@@ -101,7 +104,8 @@ def physics_loss(P_load, Q_load, P_slack, Q_slack, D, R, X, V, Q_cable, n_hidden
     """
 
     r_P, r_Q = power_balance_residual(P_load, Q_load, P_slack, Q_slack, D, R, X, V, Q_cable)
-    L_phys = ((r_P / n_hidden)**2 + (r_Q / n_hidden)**2).mean()
+    L_phys = ((r_P / n_hidden)**2 + (r_Q / n_hidden)**2).mean() #Normalize the res. Divides the residual by n_hidden, giving the average error per hidden load.                                 Otherwise, time steps with many hidden loads would get a larger loss 
+
 
     return L_phys
 
