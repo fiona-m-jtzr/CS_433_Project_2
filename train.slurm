@@ -20,4 +20,4 @@ export PRO_DIR=/scratch/$USER/data/processed
 export RUNS_DIR=/scratch/$USER/runs
 
 nvidia-smi
-python train.py
+python train.py "$@"
