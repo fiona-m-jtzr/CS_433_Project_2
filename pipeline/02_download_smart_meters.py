@@ -17,7 +17,7 @@ from config import METER_DIR, SEED
 URL = "https://zenodo.org/records/21398769/files/dataset.zip?download=1"
 OUT = METER_DIR
 OUT.mkdir(parents=True, exist_ok=True)    # also creates data/raw/
-N_METERS = 800
+N_METERS = 1000
 INSTALLATION_TYPES = ["Apartment", "Single-family house"]
 EXCLUDE_INJECTING = True
 INJECTION_TOL_KWH = 0.0   # e.g. 1.0 to tolerate tiny metering artefacts

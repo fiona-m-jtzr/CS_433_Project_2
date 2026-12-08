@@ -106,7 +106,7 @@ def build_constants(ds, device):
     """
     out = []
     for g in ds.grids:
-        D, R, X, V, Qc = grid_constants(g)
+        D, R, X, V, Qc = grid_constants(g.get("phys", g)) 
         out.append(dict(D=D.to(device), R=R.to(device), X=X.to(device),
                         V=V.to(device), Qc=Qc,
                         ln=torch.as_tensor(g["load_nodes"], dtype=torch.long, device=device)))
