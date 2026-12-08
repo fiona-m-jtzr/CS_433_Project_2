@@ -7,7 +7,7 @@
 #SBATCH --time=12:00:00
 #SBATCH --output=logs/%x_%j.out
 
-set -euo pipefails
+set -euo pipefail
 
 # --- project and environment (adjust the paths) ---
 cd ~/CS_433_Project_2
