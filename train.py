@@ -83,6 +83,7 @@ CFG = dict(
     gaps=asdict(GapConfig()),
     seed=SEED,
     penalty=0.1,            # weight of the physics loss (lambda)
+    penalty_V=0.0,        # weight of the voltage loss 
     penalty_warmup=3,       # epochs over which lambda rises from 0 to penalty
     model="gnn",            # Purely spatial gnn
     kernel_size=2,          # GRIN: hops per time step in the GRU gates
@@ -296,6 +297,7 @@ def main():
             test=DataLoader(test, batch_size=CFG["batch_size"]),
         )
         y_scale = torch.tensor(stats["y_scale"], device=device)
+        y_shift = torch.tensor(stats["y_shift"], device=device)
 
         s = train[0]
         sizes = dict(in_dim=s.x.shape[-1], static_dim=s.x_static.shape[-1], edge_dim=s.edge_attr.shape[-1], out_dim=s.y.shape[-1])
@@ -316,7 +318,9 @@ def main():
 
         best, wait, history = float("inf"), 0, []
         for epoch in range(1, CFG["epochs"] + 1):
-            lam = CFG["penalty"] * min(1.0, epoch / max(CFG["penalty_warmup"], 1))
+            warmup = min(1.0, epoch / max(CFG["penalty_warmup"], 1))
+            lam = CFG["penalty"] * warmup
+            lam_V = CFG["penalty_V"] * warmup
             model.train()
             lr_used = opt.param_groups[0]["lr"]  # learning rate of THIS epoch
             t0, total, tot_data, tot_phys, tot_first, tot_reg, batches = time.time(), 0.0, 0.0, 0.0, 0.0, 0.0, 0
@@ -326,13 +330,13 @@ def main():
                 d = d.to(device)
                 if CFG["model"] == "grin":
                     pred, first = model(d, return_all=True)
-                    loss, data, phys = combined_loss(pred, d, consts, y_scale, lam)
+                    loss, data, phys, volt = combined_loss(pred, d, consts, y_scale, y_shift, lam, lam_V)
                     first_loss = masked_mae(first, d.y, d.target_mask)   # first stage, as in GRIN
                     loss = loss + CFG["first_stage_weight"] * first_loss
                     tot_first += first_loss.item()
                 else:
                     pred = model(d)
-                    loss, data, phys = combined_loss(pred, d, consts, y_scale, lam)
+                    loss, data, phys, volt = combined_loss(pred, d, consts, y_scale, y_shift, lam, lam_V)
                 with torch.no_grad():                  # same errors as evaluate(), on the training batch
                     m = d.target_mask.unsqueeze(-1).expand_as(d.y)
                     err_tr += ((pred - d.y).abs() * y_scale * m).sum((0, 1))

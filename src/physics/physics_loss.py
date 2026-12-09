@@ -5,32 +5,111 @@ import networkx as nx
 
 METER_EDGE = 6 
 
-def power_balance_residual(P_load, Q_load, P_slack, Q_slack, D, R, X, V, Q_cable):
-    """Compute the error in the energy balance at each time step.
+
+def line_voltage(V_load, D, V):
+    """Estimate the voltage of each line from the voltage of the loads
 
     Args:
-        P_load: torch tensor of shape=(T, L), active power of each load in kW
-        Q_load: torch tensor of shape=(T, L), reactive power of each load in kvar
+        V_load: torch tensor of shape=(T, K), voltage at each load i p.u
+        D: torch tensor of shape=(E, K), from build_grid_matrices
+        V: torch tensor of shape=(E, ), nominal line voltage in kV
+
+    Returns:
+        V_line: torch tensor of shape=(T, E), line voltage in kV: the mean voltage of the load supplied
+                through the line 
+    """
+
+    D = D.to(V_load)
+    n_loads = D.sum(dim=-1)
+    V_mean = (V_load @ D.T) / n_loads.clamp(min=1)
+    V_line_pu = torch.where(n_loads > 0, V_mean, torch.ones_like(V_mean))
+
+    return V_line_pu * V.to(V_load) #p.u -> kV
+
+
+
+def power_balance_residual(P_load, Q_load, V_load, P_slack, Q_slack, D, R, X, V, Q_cable):
+    """Compute the power balance residual at each time step.
+
+    Args:
+        P_load: torch tensor of shape=(T, K), active power of each load in kW
+        Q_load: torch tensor of shape=(T, K), reactive power of each load in kvar
+        V_Load: torch tensor of shape=(T, K), voltage of each load in p.u
         P_slack: torch tensor of shape=(T, ), active power measured at the substation in kW
         Q_slack: torch tensor of shape=(T, ), reactive power measured at the substation in kvar
         D, R, X, V, Q_cable: grid constants from build_grid_matrices
 
     Returns:
-        P_balance: torch tensor of shape=(T, ), P_slack - sum of loads - line losses in kW
-        Q_balance: torch tensor of shape=(T, ), Q_slack - sum of loads - line losses + Q_cable in kvar
+        r_P: torch tensor of shape=(T, ), Residual = P_slack - sum of loads - line losses in kW
+        r_Q: torch tensor of shape=(T, ), Residual = Q_slack - sum of loads - line losses + Q_cable in kvar
     """
 
+    V_line = line_voltage(V_load, D, V)
+
+    #Power flowing in the line at time step t 
     P_line = P_load @ D.to(P_load).T
     Q_line = Q_load @ D.to(P_load).T
 
-    I2 = (P_line**2 + Q_line**2) / (3 * V.to(P_load)**2) #I = S_line.abs() / (3**0.5 * V)
-    P_losses = (3 * R.to(P_load) * I2).sum(axis=-1) / 1000
-    Q_losses = (3 * X.to(P_load) * I2).sum(axis=-1) / 1000
+    #Current in the line 
+    I2 = (P_line**2 + Q_line**2) / (3 * V_line**2) # I^2 in A^2
+    P_loss = (3 * R.to(P_load) * I2).sum(axis=-1) / 1000
+    Q_loss = (3 * X.to(P_load) * I2).sum(axis=-1) / 1000
 
-    P_balance = P_slack - P_load.sum(axis=-1) - P_losses
-    Q_balance = Q_slack - Q_load.sum(axis=-1) - Q_losses + Q_cable
+    r_P = P_slack - P_load.sum(axis=-1) - P_loss
+    r_Q = Q_slack - Q_load.sum(axis=-1) - Q_loss + Q_cable
 
-    return P_balance, Q_balance
+    return r_P, r_Q
+
+
+
+def voltage_drop_residual(P_load, Q_load, V_load, D, R, X, V, V_slack=1.0):
+    """Compute the voltage drop residual at each load and time step.
+
+    Args:
+        P_load: torch tensor of shape=(T, K), active power of each load in kW
+        Q_load: torch tensor of shape=(T, K), reactive power of each load in kvar
+        V_load: torch tensor of shape=(T, K), voltage at each load in p.u.
+        D, R, X, V: grid constants from build_grid_matrices
+        V_slack: torch tensor of shape=(T,1) or scalar, voltage at the slack in p.u.
+    
+    Returns:
+        r_V: torch tensor of shape=(T, K), residual = (V_slack - V_load) - calculated voltage drop
+    """
+
+    V_line = line_voltage(V_load, D, V)
+
+    #Power flowing in the line at time step t 
+    P_line = P_load @ D.to(P_load).T
+    Q_line = Q_load @ D.to(P_load).T
+
+    #Ohms law per line: V_i - V_j = (RP + XQ) / V_line divided by the  nominal voltage -> p.u 
+    dV_line = (R.to(P_load) * P_line + X.to(P_load) * Q_line) / (1000 * V_line * V.to(P_load))
+    dV_ohm = dV_line @ D.to(P_load)
+
+    r_V = (V_slack - V_load) - dV_ohm
+
+    return r_V
+
+
+
+def voltage_loss(P_load, Q_load, V_load, D, R, X, V, V_slack=1.0, V_scale=1.0):
+    """Compute the physics voltage drop loss: mean squared voltage drop residual over all loads and time steps.
+
+    Args:
+        P_load: torch tensor of shape=(T, K), active power of each load in kW
+        Q_load: torch tensor of shape=(T, K), reactive power of each load in kvar
+        V_load: torch tensor of shape=(T, K), voltage at each load in p.u.
+        D, R, X, V: grid constants from build_grid_matrices
+        V_slack: torch tensor of shape=(T, 1) or scalar, voltage at the slack in p.u.
+        V_scale: scalar, std of V in the trainig data in p.u, makes the loss unitless
+    
+    Returns: 
+        L_voltage: scalar torch tensor denoting the physics voltage drop loss, L_voltage = 1/(T K) sum_t sum_k [ (r^V_tk / V_scale)^2 ]
+    """
+    r_V = voltage_drop_residual(P_load, Q_load, V_load, D, R, X, V, V_slack)
+    L_voltage = ((r_V / V_scale)**2).mean()
+
+    return L_voltage
 
 
 import torch
@@ -38,12 +117,12 @@ from src.data.dataset import masked_mae
 # from your file: build_grid_matrices, power_balance_residual
 
 
-def physics_loss(P_load, Q_load, P_slack, Q_slack, D, R, X, V, Q_cable,
+def physics_loss(P_load, Q_load, V_load, P_slack, Q_slack, D, R, X, V, Q_cable,
                  n_hidden=None, p_scale=1.0, q_scale=1.0):
     """Mean squared balance error per hidden load, in units of the data scale.
     Only time steps with at least one hidden load count (otherwise the
     residual does not depend on the model)."""
-    P_res, Q_res = power_balance_residual(P_load, Q_load, P_slack, Q_slack,
+    P_res, Q_res = power_balance_residual(P_load, Q_load, V_load, P_slack, Q_slack,
                                           D, R, X, V, Q_cable)
     if n_hidden is None:
         n_hidden = torch.full_like(P_res, P_load.shape[-1])
@@ -113,31 +192,35 @@ def build_constants(ds, device):
     return out
 
 
-def combined_loss(pred, d, consts, y_scale, penalty):
+def combined_loss(pred, d, consts, y_scale, y_shift, penalty, penalty_V):
     """
     Mayeul 01/12/2026: computes masked MAE (defined in dataset.py), and adds Sondre's physical loss. 
 
-    data loss (masked MAE, normalised) + penalty * physics loss (normalised).
-    pred, d.y: [N, W, 2] normalised.  Returns total, data, physics.
+    data loss (masked MAE, normalised) + penalty * power balance loss + penalty_V * voltage drop loss.
+    pred, d.y: [N, W, 3] normalised.  Returns total, data, physics, voltage drop loss.
     """
     data = masked_mae(pred, d.y, d.target_mask)
-    if penalty == 0:
-        return data, data, torch.zeros_like(data)
+    if penalty == 0 and penalty_V == 0:
+        return data, data, torch.zeros_like(data), torch.zeros_like(data)
 
     B = d.num_graphs
     slack = d.slack_pq.view(B, -1, 2)                              # [B, W, 2] physical
-    phys = 0.0
+    phys, volt = 0.0, 0.0
     for b in range(B):
         c = consts[int(d.grid[b])]
         idx = d.ptr[b] + c["ln"]                                   # load nodes, in column order of y
-        p = (pred[idx, :, :2] * y_scale[:2]).transpose(0, 1)       # [W, L, 2] kW / kvar (V not used)
-        t = (d.y[idx, :, :2] * y_scale[:2]).transpose(0, 1)
+        p = (pred[idx] * y_scale + y_shift).transpose(0, 1)       # [W, L, 3] kW / kvar / p.u.
+        t = (d.y[idx] * y_scale + y_shift).transpose(0, 1)
         hid = d.target_mask[idx].T                                 # [W, L] hidden on purpose
         full = torch.where(hid.unsqueeze(-1), p, t)                # prediction where hidden, else stored value
         n_hidden = hid.sum(-1)                                     # [W]
-        P_full, Q_full = full.unbind(-1)             # [W, L, 2] kW / kvar
-        phys = phys + physics_loss(P_full, Q_full, slack[b, :, 0], slack[b, :, 1],
+        P_full, Q_full, V_full = full.unbind(-1)             # [W, L, 3] kW / kvar / p.u.
+        phys = phys + physics_loss(P_full, Q_full, V_full, slack[b, :, 0], slack[b, :, 1],
                                    c["D"], c["R"], c["X"], c["V"], c["Qc"],
                                    n_hidden, y_scale[0], y_scale[1])
+        volt = volt + voltage_loss(P_full, Q_full, V_full, c["D"], c["R"], c["X"], c["V"],
+                                    V_scale=y_scale[2])
+        
     phys = phys / B
-    return data + penalty * phys, data, phys
+    volt = volt / B
+    return data + penalty * phys + penalty_V * volt, data, phys, volt
