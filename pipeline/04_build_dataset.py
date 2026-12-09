@@ -33,7 +33,7 @@ import pandas as pd
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))   # project root
 from config import SIM_DIR as RESULTS_DIR, PRO_DIR as OUT_DIR
 
-FREQ_HZ = 50                  # constant in Swiss power grids
+FREQ_HZ = 50 # constant in Swiss power grids
 
 EDGE_TYPES = ["line", "switch", "load"]
 

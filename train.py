@@ -15,12 +15,24 @@ Writes runs/<date>_<name>_w<window>/:
     stats.npz     normalisation (needed to use the model later)
     model.pt      weights of the best epoch (lowest validation error)
     metrics.csv   loss and errors per epoch
+    curves.png    training curves, updated every epoch (uploaded to W&B once, at the end)
     test.json     final test errors of the model and of the baseline
                   (P in kW, Q in kvar, V in % of nominal voltage)
-and logs to Weights & Biases (see WANDB): one chart with training and validation loss
-per epoch, one with the training loss split into data and physics parts, the
-validation MAE of P, Q and V, the baselines and test results as summary values,
-and the best model as an artifact.
+and logs to Weights & Biases (see WANDB), per epoch:
+    loss/train, loss/val       masked MAE on hidden values (scaled units, P, Q, V together)
+    parts/...                  what the optimiser minimises, as weighted parts that add up
+                               to parts/total: data (MAE), physics (lambda * residual),
+                               first stage (GRIN only), regularisation (if l2_reg > 0)
+    val/mae_p_kw, ...          validation MAE per quantity, in physical units
+    train/mae_p_kw, ...        the same on the training batches (for train vs val per quantity)
+    train/lr, train/lambda
+the baselines and test results as summary values, and the best model as an artifact.
+
+Learning curve: --max_train_grids n trains on the first n training grids only
+(validation and test unchanged), e.g. 9, 18 and all.
+
+Graphs: --graph physical (all buses and cables) or --graph kron (meters + substation,
+connected by electrical coupling; see src/data/dataset_kron_reduction.py).
 """
 import argparse
 import json
@@ -39,6 +51,8 @@ from torch_geometric.loader import DataLoader
 
 from config import PRO_DIR, RUNS_DIR, SEED
 from src.data.dataset import GapConfig, ImputationDataset, fit_stats, masked_mae
+from src.data.dataset_kron_reduction import KronImputationDataset
+from src.model.GNN import GNN
 from src.model.gnn_model import ImputationGNN
 from src.model.GRIN import ImputationGRIN
 from src.physics.physics_loss import combined_loss, build_constants
@@ -49,13 +63,12 @@ WANDB = dict(
 )
 
 CFG = dict(
-    name="gru-gnn",
-    window=96 * 7,          # 7 days
-    stride=96 * 7,          # = window: no overlap
+    name="gnn",
+    window=96,          # 1 day
+    stride=96,          # = window: no overlap
     use_slack=True,         # substation P, Q as input
     hidden=64,
     layers=3,
-    dropout=0.1,
     lr=1e-3,
     lr_schedule="cosine",
     lr_min=1e-4,            # cosine: final learning rate 
@@ -70,11 +83,17 @@ CFG = dict(
     gaps=asdict(GapConfig()),
     seed=SEED,
     penalty=0.1,            # weight of the physics loss (lambda)
+    penalty_V=0.0,        # weight of the voltage loss 
     penalty_warmup=3,       # epochs over which lambda rises from 0 to penalty
-    model="gnn",            # "gnn" (GRU + MP layers) or "grin" (unidirectional GRIN)
+    model="gnn",            # Purely spatial gnn
     kernel_size=2,          # GRIN: hops per time step in the GRU gates
     decoder_order=1,        # GRIN: hops in the spatial decoder
     first_stage_weight=1.0, # GRIN: weight of the loss on the first-stage predictions
+    graph="physical",       # "physical" (all buses and cables) or "kron" (meters + substation only)
+    k_neighbours=8,         # kron: electrically closest meters per meter
+    l2_reg=0.0,             # weight of the L2 penalty on the model weights (0 = off, as in GRIN)
+    max_train_grids=0,      # use only the first n training grids (0 = all); for learning curves
+    single_grid="",         # specify one grid topology for train, test, val
 )
 
 
@@ -144,6 +163,58 @@ def evaluate(model, loader, y_scale, device):
             "val_MAE": val_MAE}
 
 
+def l2_penalty(model):
+    """Sum of squared weights of all weight matrices (not biases, not norm parameters)."""
+    return sum(p.pow(2).sum() for p in model.parameters() if p.requires_grad and p.dim() > 1)
+
+
+def plot_curves(history, path, title):
+    """Training curves as one PNG: loss, loss parts, learning rate, and the training and
+    validation MAE of P, Q, V against the baseline. Returns the path, or None without matplotlib."""
+    try:
+        import matplotlib
+        matplotlib.use("Agg")                    # no screen on the cluster
+        import matplotlib.pyplot as plt
+    except ImportError:
+        return None
+    h = pd.DataFrame(history)
+    ep = h["epoch"]
+    fig, ax = plt.subplots(2, 3, figsize=(15, 8))
+
+    a = ax[0, 0]
+    a.plot(ep, h["train_MAE"], "o-", label="training")
+    a.plot(ep, h["val_MAE"], "o-", label="validation")
+    a.set(title="Masked MAE on hidden values (scaled)", xlabel="epoch", ylabel="MAE")
+    a.legend()
+
+    a = ax[0, 1]
+    a.plot(ep, h["part_total"], "k-", lw=2, label="total")
+    for key, label in (("part_data", "data (MAE)"), ("part_phys", "physics (λ · residual)"),
+                       ("part_first", "first stage (GRIN)"), ("part_reg", "L2 regularisation")):
+        if h[key].abs().sum() > 0:               # leave out parts that are switched off
+            a.plot(ep, h[key], "o-", label=label)
+    a.set(title="Training loss and its parts", xlabel="epoch", ylabel="loss")
+    a.legend()
+
+    a = ax[0, 2]
+    a.plot(ep, h["lr"], "o-")
+    a.set(title="Learning rate", xlabel="epoch", ylabel="lr", yscale="log")
+
+    for a, key, unit in ((ax[1, 0], "p_kw", "kW"), (ax[1, 1], "q_kvar", "kvar"),
+                         (ax[1, 2], "v_pct", "% of nominal")):
+        a.plot(ep, h[f"train_mae_{key}"], "o-", label="training")
+        a.plot(ep, h[f"mae_{key}"], "o-", label="validation")
+        a.axhline(h[f"base_mae_{key}"].iloc[0], color="grey", ls="--", label="baseline (validation)")
+        a.set(title=f"MAE {key.split('_')[0].upper()}", xlabel="epoch", ylabel=unit)
+        a.legend()
+
+    fig.suptitle(title)
+    fig.tight_layout()
+    fig.savefig(path, dpi=120)
+    plt.close(fig)
+    return path
+
+
 def finite(d):
     """Replace inf / nan by None (W&B summaries and metadata are JSON)."""
     return {k: (v if not isinstance(v, float) or np.isfinite(v) else None) for k, v in d.items()}
@@ -170,19 +241,38 @@ def main():
     splits = json.loads((PRO_DIR / "splits.json").read_text())["grids"]
     train_grids, val_grids, test_grids = ([g for g in splits[s] if g in have]
                                           for s in ("train", "val", "test"))
+    if CFG["max_train_grids"] > 0:               # learning curve: fewer training grids
+        # splits.json lists the grids in random order, so the first n are a random subset,
+        # and smaller subsets are contained in larger ones (9 in 18 in 35)
+        train_grids = train_grids[:CFG["max_train_grids"]]
+    
+    if CFG["max_train_grids"] > 0:               # learning curve: fewer training grids
+        # splits.json lists the grids in random order, so the first n are a random subset,
+        # and smaller subsets are contained in larger ones (9 in 18 in 35)
+        train_grids = train_grids[:CFG["max_train_grids"]]
+    if CFG["single_grid"]:                       # one grid, split only by time
+        g = CFG["single_grid"]
+        if g not in have:
+            raise ValueError(f"grid {g!r} has no .npz file in {PRO_DIR}")
+        train_grids = val_grids = test_grids = [g]
+
     print(f"grids: {len(train_grids)} train, {len(val_grids)} validation, {len(test_grids)} test")
+
     for name, gs in (("train", train_grids), ("val", val_grids), ("test", test_grids)):
         if not gs:
             raise ValueError(f"no {name} grids with .npz files in {PRO_DIR}; rerun pipeline steps 3 and 4")
-
     gaps = GapConfig(**CFG["gaps"])
     common = dict(window=CFG["window"], stride=CFG["stride"], use_slack=CFG["use_slack"],
                   gaps=gaps, data_dir=PRO_DIR, seed=CFG["seed"])
-    train = ImputationDataset(train_grids, steps=between(*CFG["train"]), **common)
+    if CFG["graph"] == "kron":
+        Dataset, extra = KronImputationDataset, dict(k_neighbours=CFG["k_neighbours"])
+    else:
+        Dataset, extra = ImputationDataset, {}
+    train = Dataset(train_grids, steps=between(*CFG["train"]), **common, **extra)
     stats = fit_stats(train)                     # from the training period only
     train.stats = stats
-    val = ImputationDataset(val_grids, steps=between(*CFG["val"]), stats=stats, fixed_gaps=True, **common)
-    test = ImputationDataset(test_grids, steps=between(*CFG["test"]), stats=stats, fixed_gaps=True, **common)
+    val = Dataset(val_grids, steps=between(*CFG["val"]), stats=stats, fixed_gaps=True, **common, **extra)
+    test = Dataset(test_grids, steps=between(*CFG["test"]), stats=stats, fixed_gaps=True, **common, **extra)
     print(f"windows: {len(train)} train, {len(val)} validation, {len(test)} test")
 
     consts = build_constants(train, device)
@@ -195,7 +285,8 @@ def main():
     wb = wandb.init(**WANDB, name=run.name, config=CFG, dir=str(run))
     try:
         wb.define_metric("epoch")
-        wb.define_metric("epoch/*", step_metric="epoch")
+        for prefix in ("loss", "parts", "val", "train"):
+            wb.define_metric(f"{prefix}/*", step_metric="epoch")
         wb.config.update({"n_train_grids": len(train_grids), "n_val_grids": len(val_grids),
                           "n_test_grids": len(test_grids), "n_train_windows": len(train)})
 
@@ -206,16 +297,17 @@ def main():
             test=DataLoader(test, batch_size=CFG["batch_size"]),
         )
         y_scale = torch.tensor(stats["y_scale"], device=device)
+        y_shift = torch.tensor(stats["y_shift"], device=device)
 
         s = train[0]
         sizes = dict(in_dim=s.x.shape[-1], static_dim=s.x_static.shape[-1], edge_dim=s.edge_attr.shape[-1], out_dim=s.y.shape[-1])
         if CFG["model"] == "grin":
-            model = ImputationGRIN(hidden=CFG["hidden"], layers=CFG["layers"], dropout=CFG["dropout"],
-                                   kernel_size=CFG["kernel_size"], decoder_order=CFG["decoder_order"],
-                                   **sizes).to(device)
+            model = ImputationGRIN(hidden=CFG["hidden"], layers=CFG["layers"], kernel_size=CFG["kernel_size"], 
+                                   decoder_order=CFG["decoder_order"], **sizes).to(device)
+        elif CFG["model"] == "gnn":
+            model = GNN(hidden=CFG["hidden"], layers=CFG["layers"], **sizes).to(device)
         else:
-            model = ImputationGNN(hidden=CFG["hidden"], layers=CFG["layers"], dropout=CFG["dropout"],
-                                  **sizes).to(device)
+            model = ImputationGNN(hidden=CFG["hidden"], layers=CFG["layers"], **sizes).to(device)
         print(f"model: {sum(p.numel() for p in model.parameters()):,} parameters")
 
         opt = torch.optim.Adam(model.parameters(), lr=CFG["lr"])
@@ -226,19 +318,33 @@ def main():
 
         best, wait, history = float("inf"), 0, []
         for epoch in range(1, CFG["epochs"] + 1):
-            lam = CFG["penalty"] * min(1.0, epoch / max(CFG["penalty_warmup"], 1))
+            warmup = min(1.0, epoch / max(CFG["penalty_warmup"], 1))
+            lam = CFG["penalty"] * warmup
+            lam_V = CFG["penalty_V"] * warmup
             model.train()
-            t0, total, tot_data, tot_phys, tot_first, batches = time.time(), 0.0, 0.0, 0.0, 0.0, 0
+            lr_used = opt.param_groups[0]["lr"]  # learning rate of THIS epoch
+            t0, total, tot_data, tot_phys, tot_first, tot_reg, batches = time.time(), 0.0, 0.0, 0.0, 0.0, 0.0, 0
+            err_tr = torch.zeros(3, device=device)     # training MAE per quantity, physical units
+            n_tr = torch.zeros(3, device=device)
             for d in loaders["train"]:
                 d = d.to(device)
                 if CFG["model"] == "grin":
-                    imp, first = model(d, return_all=True)
-                    loss, data, phys = combined_loss(imp, d, consts, y_scale, lam)
+                    pred, first = model(d, return_all=True)
+                    loss, data, phys, volt = combined_loss(pred, d, consts, y_scale, y_shift, lam, lam_V)
                     first_loss = masked_mae(first, d.y, d.target_mask)   # first stage, as in GRIN
                     loss = loss + CFG["first_stage_weight"] * first_loss
                     tot_first += first_loss.item()
                 else:
-                    loss, data, phys = combined_loss(model(d), d, consts, y_scale, lam)
+                    pred = model(d)
+                    loss, data, phys, volt = combined_loss(pred, d, consts, y_scale, y_shift, lam, lam_V)
+                with torch.no_grad():                  # same errors as evaluate(), on the training batch
+                    m = d.target_mask.unsqueeze(-1).expand_as(d.y)
+                    err_tr += ((pred - d.y).abs() * y_scale * m).sum((0, 1))
+                    n_tr += m.sum((0, 1))
+                if CFG["l2_reg"] > 0:
+                    reg = CFG["l2_reg"] * l2_penalty(model)    # weighted L2 penalty
+                    loss = loss + reg
+                    tot_reg += reg.item()
                 opt.zero_grad()
                 loss.backward()
                 torch.nn.utils.clip_grad_norm_(model.parameters(), CFG["grad_clip"])
@@ -254,40 +360,64 @@ def main():
                 sched.step()                         # fixed schedule, once per epoch
             elif np.isfinite(score):
                 sched.step(score)   
-            history.append({"epoch": epoch, "train_loss": total / batches,
-                "train_MAE": tot_data / batches, "train_phys": tot_phys / batches,
-                "train_first": tot_first / batches,
-                "lambda": lam, **v,
-                "lr": opt.param_groups[0]["lr"], "seconds": round(time.time() - t0)})
+            err_tr = (err_tr / n_tr).tolist()
+            history.append({
+                "epoch": epoch, "train_MAE": tot_data / batches, **v,
+                # training MAE per quantity, in the same units as the validation MAE
+                "train_mae_p_kw": err_tr[0], "train_mae_q_kvar": err_tr[1],
+                "train_mae_v_pct": 100 * err_tr[2],
+                # weighted parts of the training loss: they add up to part_total
+                "part_total": total / batches,
+                "part_data": tot_data / batches,
+                "part_phys": lam * tot_phys / batches,
+                "part_first": CFG["first_stage_weight"] * tot_first / batches,
+                "part_reg": tot_reg / batches,
+                # unweighted values, for reference
+                "train_phys": tot_phys / batches, "train_first": tot_first / batches,
+                "lambda": lam, "lr": lr_used, "seconds": round(time.time() - t0)})
             if epoch == 1:                       # baselines do not change: report them once
                 wb.summary.update({f"val/{k}": v[k]
                                    for k in ("base_mae_p_kw", "base_mae_q_kvar", "base_mae_v_pct")})
             h = history[-1]
-            wandb.log({
+            log = {
                 "epoch": epoch,
-                **{f"epoch/{k}": h[k] for k in ("mae_p_kw", "mae_q_kvar", "mae_v_pct",
-                                "train_phys", "train_first", "lambda", "lr")},
-                "loss": wandb.plot.line_series(          # redrawn with all epochs so far
+                "loss/train": h["train_MAE"], "loss/val": h["val_MAE"],
+                "parts/total": h["part_total"], "parts/data": h["part_data"],
+                "parts/physics": h["part_phys"],
+                **{f"val/{k}": h[k] for k in ("mae_p_kw", "mae_q_kvar", "mae_v_pct")},
+                **{f"train/{k}": h[f"train_{k}"] for k in ("mae_p_kw", "mae_q_kvar", "mae_v_pct")},
+                "train/lr": h["lr"], "train/lambda": h["lambda"],
+                # one chart with both curves, redrawn with all epochs so far
+                "charts/train_vs_val": wandb.plot.line_series(
                     xs=[e["epoch"] for e in history],
                     ys=[[e["train_MAE"] for e in history], [e["val_MAE"] for e in history]],
                     keys=["training", "validation"],
-                    title="Training and validation loss (masked MAE, scaled)", xname="epoch"),
-                "train_loss_parts": wandb.plot.line_series(  # what the optimiser minimises, and its parts
-                    xs=[e["epoch"] for e in history],
-                    ys=[[e["train_loss"] for e in history],
-                        [e["train_MAE"] for e in history],
-                        [e["lambda"] * e["train_phys"] for e in history],
-                        [CFG["first_stage_weight"] * e["train_first"] for e in history]],
-                    keys=["total", "data (MAE)", "physics (λ · residual)", "first stage (GRIN)"],
-                    title="Training loss and its parts", xname="epoch"),
-            })
+                    title="Masked MAE on hidden values (scaled): training vs validation",
+                    xname="epoch"),
+            }
+            parts = [("part_total", "total"), ("part_data", "data (MAE)"),
+                     ("part_phys", "physics (λ · residual)")]
+            if CFG["model"] == "grin":
+                log["parts/first_stage"] = h["part_first"]
+                parts.append(("part_first", "first stage (GRIN)"))
+            if CFG["l2_reg"] > 0:
+                log["parts/regularisation"] = h["part_reg"]
+                parts.append(("part_reg", "L2 regularisation"))
+            log["charts/loss_parts"] = wandb.plot.line_series(
+                xs=[e["epoch"] for e in history],
+                ys=[[e[k] for e in history] for k, _ in parts],
+                keys=[label for _, label in parts],
+                title="Training loss and its parts (weighted, they add up to the total)",
+                xname="epoch")
+            plot_curves(history, run / "curves.png", run.name)   # local file, updated every epoch
+            wandb.log(log)
             pd.DataFrame(history).to_csv(run / "metrics.csv", index=False)
-            print(f"epoch {epoch:3d}  train {total / batches:.4f}  val {v['val_MAE']:.4f}  "
+            print(f"epoch {epoch:3d}  train {h['train_MAE']:.4f}  val {v['val_MAE']:.4f}  "
                   f"val MAE P {v['mae_p_kw']:.3f} kW (baseline {v['base_mae_p_kw']:.3f})  "
                   f"Q {v['mae_q_kvar']:.3f} kvar (baseline {v['base_mae_q_kvar']:.3f})  "
                   f"V {v['mae_v_pct']:.3f} % (baseline {v['base_mae_v_pct']:.3f})  "
-                  f"{history[-1]['seconds']} s  data {tot_data / batches:.4f}  "
-                  f"phys {tot_phys / batches:.4f}  λ {lam:.3f}")
+                  f"{h['seconds']} s  total {h['part_total']:.4f}  phys {h['part_phys']:.4f}  "
+                  f"first {h['part_first']:.4f}  reg {h['part_reg']:.4f}  λ {lam:.3f}  lr {h['lr']:.2e}")
 
             if not np.isfinite(score):
                 print("validation error is nan: no validation windows? (MAX_STEPS in step 3?)")
@@ -300,6 +430,11 @@ def main():
                 if wait >= CFG["patience"]:
                     print(f"no improvement for {wait} epochs, stopping")
                     break
+
+        # final training curves: uploaded once, as a picture for the report
+        png = plot_curves(history, run / "curves.png", run.name)
+        if png:
+            wb.log({"charts/curves": wandb.Image(str(png))})
 
         model.load_state_dict(torch.load(run / "model.pt", map_location=device))
         t = evaluate(model, loaders["test"], y_scale, device)

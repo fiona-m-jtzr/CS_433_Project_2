@@ -1,5 +1,5 @@
 #!/bin/bash
-#SBATCH --job-name=power_grid
+#SBATCH --job-name=smart_meter_imputation
 #SBATCH --partition=l40s
 #SBATCH --gpus=1
 #SBATCH --cpus-per-task=8
@@ -20,4 +20,4 @@ export PRO_DIR=/scratch/$USER/data/processed
 export RUNS_DIR=/scratch/$USER/runs
 
 nvidia-smi
-python train.py --batch_size 4 --epochs 40 --name grin-l40s "$@"
+python train.py "$@"

@@ -98,7 +98,7 @@ def assign(net, p_mw, mapping, rng):
     meters = p_mw.columns.to_numpy()
     if len(loads) <= len(meters):
         chosen = rng.choice(meters, len(loads), replace=False)
-    else:  # more loads than meters: reuse some meters
+    else:  # If more nodes in the network correspond to smart meters than are available, some meters are reused
         chosen = np.concatenate([meters, rng.choice(meters, len(loads) - len(meters))])
 
     if mapping == "size":
@@ -261,11 +261,15 @@ def process_grid(grid_file, p_mw, q_mvar, observed, seed):
 # ---------------------------------------------------------------------- main
 
 def main():
+    only = set(sys.argv[1:])            # e.g. python pipeline/03_smart_meters_to_grids.py <grid name>
     grid_files = sorted(GRID_DIR.glob("*.json"))
     if not grid_files:
         raise FileNotFoundError(f"No .json grids in {GRID_DIR.resolve()}")
-    print(f"{len(grid_files)} grids in {GRID_DIR}")
- 
+    unknown = only - {g.stem for g in grid_files}
+    if unknown:
+        raise ValueError(f"unknown grid(s): {sorted(unknown)}")
+    print(f"{len(grid_files)} grids in {GRID_DIR}" + (f", redoing only {sorted(only)}" if only else ""))
+
     p_mw, q_mvar, observed = load_all_meters(METER_DIR)   # read the meters only once
 
     rng = np.random.default_rng(SEED)
@@ -274,13 +278,20 @@ def main():
     split_of = {g: s for s, gs in grid_split.items() for g in gs}
 
     RESULTS_DIR.mkdir(parents=True, exist_ok=True)
-    (RESULTS_DIR / "splits.json").write_text(json.dumps(
-        {"grids": grid_split, "meters": meter_split}, indent=2))
+    splits = {"grids": grid_split, "meters": meter_split}
+    splits_file = RESULTS_DIR / "splits.json"
+    if only and splits_file.exists():
+        if json.loads(splits_file.read_text()) != splits:   # partial rerun must match the full run
+            raise ValueError("splits differ from the earlier run (different meters, grids or SEED?)")
+    else:
+        splits_file.write_text(json.dumps(splits, indent=2))
     for s in GRID_SPLIT:
         print(f"{s:5s}: {len(grid_split[s])} grids, {len(meter_split[s])} meters")
- 
+
     summary = []
-    for i, grid_file in enumerate(grid_files):
+    for i, grid_file in enumerate(grid_files):     # i counts ALL grids -> same seed as in the full run
+        if only and grid_file.stem not in only:
+            continue
         split = split_of[grid_file.stem]
         pool = meter_split[split]
         try:
@@ -291,10 +302,14 @@ def main():
         except Exception as e:                  # one broken grid should not stop the rest
             print(f"    FAILED: {type(e).__name__}: {e}")
             summary.append({"grid": grid_file.stem, "split": split, "error": f"{type(e).__name__}: {e}"})
- 
-    RESULTS_DIR.mkdir(exist_ok=True)
-    pd.DataFrame(summary).to_csv(RESULTS_DIR / "summary.csv", index=False)
-    print(f"\nSummary written to {RESULTS_DIR / 'summary.csv'}")
+
+    summary_file = RESULTS_DIR / "summary.csv"
+    new = pd.DataFrame(summary)
+    if only and summary_file.exists():          # replace the redone grids' lines, keep the others
+        old = pd.read_csv(summary_file)
+        new = pd.concat([old[~old.grid.isin(only)], new], ignore_index=True)
+    new.to_csv(summary_file, index=False)
+    print(f"\nSummary written to {summary_file}")
  
  
 if __name__ == "__main__":

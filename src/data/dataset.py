@@ -46,10 +46,10 @@ METER_EDGE = 6               # column of the "meter connection" type in edge_att
 class GapConfig:
     """How values are hidden."""
     point_rate: float = 0.05   # share of values hidden at random single time steps
-    block_prob: float = 0.3    # chance per meter of one hidden block in the window
+    block_prob: float = 0.4    # chance per meter of one hidden block in the window
     block_min: int = 4         # shortest block in steps (4 x 15 min = 1 h)
-    block_max: int = 48        # longest block in steps (12 h)
-    whole_prob: float = 0.05   # chance per meter that its whole window is hidden
+    block_max: int = 12        # longest block in steps (12 h)
+    whole_prob: float = 0.2   # chance per meter that its whole window is hidden
 
 
 def make_gaps(observed, cfg, rng):
