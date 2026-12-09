@@ -63,7 +63,7 @@ WANDB = dict(
 )
 
 CFG = dict(
-    name="gru-gnn",
+    name="gnn",
     window=96,          # 1 day
     stride=96,          # = window: no overlap
     use_slack=True,         # substation P, Q as input
@@ -92,6 +92,7 @@ CFG = dict(
     k_neighbours=8,         # kron: electrically closest meters per meter
     l2_reg=0.0,             # weight of the L2 penalty on the model weights (0 = off, as in GRIN)
     max_train_grids=0,      # use only the first n training grids (0 = all); for learning curves
+    single_grid="",         # specify one grid topology for train, test, val
 )
 
 
@@ -243,11 +244,22 @@ def main():
         # splits.json lists the grids in random order, so the first n are a random subset,
         # and smaller subsets are contained in larger ones (9 in 18 in 35)
         train_grids = train_grids[:CFG["max_train_grids"]]
+    
+    if CFG["max_train_grids"] > 0:               # learning curve: fewer training grids
+        # splits.json lists the grids in random order, so the first n are a random subset,
+        # and smaller subsets are contained in larger ones (9 in 18 in 35)
+        train_grids = train_grids[:CFG["max_train_grids"]]
+    if CFG["single_grid"]:                       # one grid, split only by time
+        g = CFG["single_grid"]
+        if g not in have:
+            raise ValueError(f"grid {g!r} has no .npz file in {PRO_DIR}")
+        train_grids = val_grids = test_grids = [g]
+
     print(f"grids: {len(train_grids)} train, {len(val_grids)} validation, {len(test_grids)} test")
+
     for name, gs in (("train", train_grids), ("val", val_grids), ("test", test_grids)):
         if not gs:
             raise ValueError(f"no {name} grids with .npz files in {PRO_DIR}; rerun pipeline steps 3 and 4")
-
     gaps = GapConfig(**CFG["gaps"])
     common = dict(window=CFG["window"], stride=CFG["stride"], use_slack=CFG["use_slack"],
                   gaps=gaps, data_dir=PRO_DIR, seed=CFG["seed"])
