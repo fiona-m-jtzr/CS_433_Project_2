@@ -28,6 +28,9 @@ and logs to Weights & Biases (see WANDB), per epoch:
     train/lr, train/lambda
 the baselines and test results as summary values, and the best model as an artifact.
 
+Learning curve: --max_train_grids n trains on the first n training grids only
+(validation and test unchanged), e.g. 9, 18 and all.
+
 Graphs: --graph physical (all buses and cables) or --graph kron (meters + substation,
 connected by electrical coupling; see src/data/dataset_kron_reduction.py).
 """
@@ -88,6 +91,7 @@ CFG = dict(
     graph="physical",       # "physical" (all buses and cables) or "kron" (meters + substation only)
     k_neighbours=8,         # kron: electrically closest meters per meter
     l2_reg=0.0,             # weight of the L2 penalty on the model weights (0 = off, as in GRIN)
+    max_train_grids=0,      # use only the first n training grids (0 = all); for learning curves
 )
 
 
@@ -235,6 +239,10 @@ def main():
     splits = json.loads((PRO_DIR / "splits.json").read_text())["grids"]
     train_grids, val_grids, test_grids = ([g for g in splits[s] if g in have]
                                           for s in ("train", "val", "test"))
+    if CFG["max_train_grids"] > 0:               # learning curve: fewer training grids
+        # splits.json lists the grids in random order, so the first n are a random subset,
+        # and smaller subsets are contained in larger ones (9 in 18 in 35)
+        train_grids = train_grids[:CFG["max_train_grids"]]
     print(f"grids: {len(train_grids)} train, {len(val_grids)} validation, {len(test_grids)} test")
     for name, gs in (("train", train_grids), ("val", val_grids), ("test", test_grids)):
         if not gs:
