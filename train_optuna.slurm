@@ -1,4 +1,5 @@
 #!/bin/bash
+#SBATCH --account=cs-433
 #SBATCH --job-name=smart_meter_tuning
 #SBATCH --partition=l40s
 #SBATCH --gpus=1
