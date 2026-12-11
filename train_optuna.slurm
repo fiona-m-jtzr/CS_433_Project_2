@@ -24,4 +24,4 @@ export PYTORCH_CUDA_ALLOC_CONF=expandable_segments:True  # less GPU memory fragm
 echo "arguments: $@"
 nvidia-smi
 # the Optuna study database lives on scratch, next to the runs, so it survives between jobs
-python tune.py --storage "sqlite:///$RUNS_DIR/optuna.db" "$@"
+python train_optuna.py --storage "sqlite:///$RUNS_DIR/optuna.db" "$@"
