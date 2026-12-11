@@ -22,10 +22,11 @@ and logs to Weights & Biases (see WANDB), per epoch:
     loss/train, loss/val       masked MAE on hidden values (scaled units, P, Q, V together)
     parts/...                  what the optimiser minimises, as weighted parts that add up
                                to parts/total: data (MAE), physics (lambda * residual),
+                               voltage (lambda_V * residual, if penalty_V > 0),
                                first stage (GRIN only), regularisation (if l2_reg > 0)
     val/mae_p_kw, ...          validation MAE per quantity, in physical units
     train/mae_p_kw, ...        the same on the training batches (for train vs val per quantity)
-    train/lr, train/lambda
+    train/lr, train/lambda, train/lambda_V
 the baselines and test results as summary values, and the best model as an artifact.
 
 Learning curve: --max_train_grids n trains on the first n training grids only
@@ -83,8 +84,8 @@ CFG = dict(
     gaps=asdict(GapConfig()),
     seed=SEED,
     penalty=0.1,            # weight of the physics loss (lambda)
-    penalty_V=0.0,        # weight of the voltage loss 
-    penalty_warmup=3,       # epochs over which lambda rises from 0 to penalty
+    penalty_V=0.0,          # weight of the voltage loss (lambda_V; 0 = off)
+    penalty_warmup=3,       # epochs over which lambda and lambda_V rise from 0
     model="gnn",            # Purely spatial gnn
     kernel_size=2,          # GRIN: hops per time step in the GRU gates
     decoder_order=1,        # GRIN: hops in the spatial decoder
@@ -190,6 +191,7 @@ def plot_curves(history, path, title):
     a = ax[0, 1]
     a.plot(ep, h["part_total"], "k-", lw=2, label="total")
     for key, label in (("part_data", "data (MAE)"), ("part_phys", "physics (λ · residual)"),
+                       ("part_volt", "voltage (λ_V · residual)"),
                        ("part_first", "first stage (GRIN)"), ("part_reg", "L2 regularisation")):
         if h[key].abs().sum() > 0:               # leave out parts that are switched off
             a.plot(ep, h[key], "o-", label=label)
@@ -246,10 +248,6 @@ def main():
         # and smaller subsets are contained in larger ones (9 in 18 in 35)
         train_grids = train_grids[:CFG["max_train_grids"]]
     
-    if CFG["max_train_grids"] > 0:               # learning curve: fewer training grids
-        # splits.json lists the grids in random order, so the first n are a random subset,
-        # and smaller subsets are contained in larger ones (9 in 18 in 35)
-        train_grids = train_grids[:CFG["max_train_grids"]]
     if CFG["single_grid"]:                       # one grid, split only by time
         g = CFG["single_grid"]
         if g not in have:
@@ -323,7 +321,7 @@ def main():
             lam_V = CFG["penalty_V"] * warmup
             model.train()
             lr_used = opt.param_groups[0]["lr"]  # learning rate of THIS epoch
-            t0, total, tot_data, tot_phys, tot_first, tot_reg, batches = time.time(), 0.0, 0.0, 0.0, 0.0, 0.0, 0
+            t0, total, tot_data, tot_phys, tot_volt, tot_first, tot_reg, batches = time.time(), 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0
             err_tr = torch.zeros(3, device=device)     # training MAE per quantity, physical units
             n_tr = torch.zeros(3, device=device)
             for d in loaders["train"]:
@@ -352,6 +350,7 @@ def main():
                 total += loss.item()
                 tot_data += data.item()
                 tot_phys += phys.item()
+                tot_volt += float(volt)                # works for a tensor and a plain number
                 batches += 1
 
             v = evaluate(model, loaders["val"], y_scale, device)
@@ -371,10 +370,12 @@ def main():
                 "part_data": tot_data / batches,
                 "part_phys": lam * tot_phys / batches,
                 "part_first": CFG["first_stage_weight"] * tot_first / batches,
+                "part_volt": lam_V * tot_volt / batches,
                 "part_reg": tot_reg / batches,
                 # unweighted values, for reference
-                "train_phys": tot_phys / batches, "train_first": tot_first / batches,
-                "lambda": lam, "lr": lr_used, "seconds": round(time.time() - t0)})
+                "train_phys": tot_phys / batches, "train_volt": tot_volt / batches,
+                "train_first": tot_first / batches,
+                "lambda": lam, "lambda_V": lam_V, "lr": lr_used, "seconds": round(time.time() - t0)})
             if epoch == 1:                       # baselines do not change: report them once
                 wb.summary.update({f"val/{k}": v[k]
                                    for k in ("base_mae_p_kw", "base_mae_q_kvar", "base_mae_v_pct")})
@@ -386,7 +387,7 @@ def main():
                 "parts/physics": h["part_phys"],
                 **{f"val/{k}": h[k] for k in ("mae_p_kw", "mae_q_kvar", "mae_v_pct")},
                 **{f"train/{k}": h[f"train_{k}"] for k in ("mae_p_kw", "mae_q_kvar", "mae_v_pct")},
-                "train/lr": h["lr"], "train/lambda": h["lambda"],
+                "train/lr": h["lr"], "train/lambda": h["lambda"], "train/lambda_V": h["lambda_V"],
                 # one chart with both curves, redrawn with all epochs so far
                 "charts/train_vs_val": wandb.plot.line_series(
                     xs=[e["epoch"] for e in history],
@@ -397,6 +398,9 @@ def main():
             }
             parts = [("part_total", "total"), ("part_data", "data (MAE)"),
                      ("part_phys", "physics (λ · residual)")]
+            if CFG["penalty_V"] > 0:
+                log["parts/voltage"] = h["part_volt"]
+                parts.append(("part_volt", "voltage (λ_V · residual)"))
             if CFG["model"] == "grin":
                 log["parts/first_stage"] = h["part_first"]
                 parts.append(("part_first", "first stage (GRIN)"))
@@ -417,7 +421,8 @@ def main():
                   f"Q {v['mae_q_kvar']:.3f} kvar (baseline {v['base_mae_q_kvar']:.3f})  "
                   f"V {v['mae_v_pct']:.3f} % (baseline {v['base_mae_v_pct']:.3f})  "
                   f"{h['seconds']} s  total {h['part_total']:.4f}  phys {h['part_phys']:.4f}  "
-                  f"first {h['part_first']:.4f}  reg {h['part_reg']:.4f}  λ {lam:.3f}  lr {h['lr']:.2e}")
+                  f"volt {h['part_volt']:.4f}  first {h['part_first']:.4f}  reg {h['part_reg']:.4f}  "
+                  f"λ {lam:.3f}  λ_V {lam_V:.3f}  lr {h['lr']:.2e}")
 
             if not np.isfinite(score):
                 print("validation error is nan: no validation windows? (MAX_STEPS in step 3?)")
@@ -448,6 +453,10 @@ def main():
         art.add_file(str(run / "model.pt"))
         art.add_file(str(run / "stats.npz"))       # normalisation: needed to use the model later
         art.add_file(str(run / "config.json"))
+        art.add_file(str(run / "metrics.csv"))     
+        art.add_file(str(run / "test.json"))       
+        if (run / "curves.png").exists():          
+            art.add_file(str(run / "curves.png"))
         wb.log_artifact(art, aliases=["best"])
 
         print(f"\nTEST  MAE P {t['mae_p_kw']:.3f} kW (baseline {t['base_mae_p_kw']:.3f}), "
