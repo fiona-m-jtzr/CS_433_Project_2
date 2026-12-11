@@ -78,16 +78,17 @@ CFG = dict(
     study_name="tune-gnn", # same name + same storage = resume / extend the study
     storage="sqlite:///optuna.db",
 
-    # ---- search ranges (edit here) ----
-    L_window=[96, 192, 288],          # context for the memory: 1, 2 or 3 days. This matters here
-    L_hidden=[32, 64, 128],           # size of the memory and the decoder
-    L_layers=[1, 2],                  # hops in the spatial decoder per time step (kron graph)
-    L_batch_size=[4, 8, 16],
+    
+    # ---- search ranges for the spatial GNN (kron graph) ----
+    L_window=[96],                    # fixed: the model has no temporal context
+    L_hidden=[32, 64, 128],
+    L_layers=[1, 2, 3],               # message-passing layers; on kron, 1 hop already reaches the neighbours
+    L_batch_size=[8, 16, 32],         # the model is light, larger batches are affordable
     L_lr=[3e-4, 3e-3],                # log-uniform
-    L_l2_reg=[1e-7, 1e-4],            # log-uniform
-    L_grad_clip=[5.0, 5.0],           # fixed: made no difference in the gnn search
-    L_penalty=[0.01, 0.3],            # log-uniform, narrower than before
-    L_penalty_V=[0.01, 1.0],          # log-uniform; at ~0.001 the voltage term had no effect
+    L_l2_reg=[1e-6, 1e-3],            # log-uniform; higher than for the others, since it overfits quickly
+    L_grad_clip=[5.0, 5.0],           # fixed
+    L_penalty=[0.01, 0.3],            # log-uniform
+    L_penalty_V=[0.01, 1.0],          # log-uniform
 )
 
 
