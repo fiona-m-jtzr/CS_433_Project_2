@@ -69,9 +69,9 @@ CFG = dict(
     workers=8,              # CPU processes preparing batches (0 on a laptop)
     max_train_grids=0,     # training grids used for tuning (0 = all); fewer = faster
     single_grid="",         # one grid for train, val and test (temporal split only); "" = off
-    train=("2023-01-01", "2023-11-01"),
-    val=("2023-11-01", "2024-01-01"),
-    test=("2024-01-01", "2025-01-01"),   # not used for tuning, only passed on to train.py
+    train=("2023-01-01", "2024-01-01"),
+    val=("2024-01-01", "2024-07-01"),
+    test=("2024-07-01", "2025-01-01"),   # not used for tuning, only passed on to train.py
     gaps=asdict(GapConfig()),
     seed=SEED,
     n_trials=30,            # number of trials (in this job)
@@ -79,15 +79,15 @@ CFG = dict(
     storage="sqlite:///optuna.db",
 
     # ---- search ranges (edit here) ----
-    L_window=[96],          # categorical, training window in steps (1, 2, 3 days)
-    L_hidden=[32, 64, 128],           # categorical
-    L_layers=[2, 3, 4],                  # categorical; GRIN: stacked cells, gnn: try [2, 3, 4]
-    L_batch_size=[4, 8],          # categorical; must fit in GPU memory
-    L_lr=[1e-4, 3e-3],                # log-uniform
-    L_grad_clip=[1.0, 5.0],           # log-uniform
-    L_penalty=[1e-3, 1.0],            # log-uniform, weight of the power-balance loss
-    L_penalty_V=[1e-3, 1.0],          # log-uniform, weight of the voltage loss
-    L_l2_reg=[1e-7, 1e-3]           # log-uniform, weight of the L2 penalty (sum of squared weights)
+    L_window=[96, 192, 288],          # context for the memory: 1, 2 or 3 days. This matters here
+    L_hidden=[32, 64, 128],           # size of the memory and the decoder
+    L_layers=[1, 2],                  # hops in the spatial decoder per time step (kron graph)
+    L_batch_size=[4, 8, 16],
+    L_lr=[3e-4, 3e-3],                # log-uniform
+    L_l2_reg=[1e-7, 1e-4],            # log-uniform
+    L_grad_clip=[5.0, 5.0],           # fixed: made no difference in the gnn search
+    L_penalty=[0.01, 0.3],            # log-uniform, narrower than before
+    L_penalty_V=[0.01, 1.0],          # log-uniform; at ~0.001 the voltage term had no effect
 )
 
 
@@ -239,8 +239,8 @@ def objective(trial, cfg, device, get_train, val, stats, consts):
                 opt.step()
                 total += loss.item()
                 tot_data += data.item()
-                tot_phys += float(phys)
-                tot_volt += float(volt)
+                tot_phys += phys.item() if torch.is_tensor(phys) else float(phys)
+                tot_volt += volt.item() if torch.is_tensor(volt) else float(volt)
                 tot_reg += reg.item()
                 batches += 1
 

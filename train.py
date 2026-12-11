@@ -89,8 +89,8 @@ CFG = dict(
     epochs=5,
     patience=6,             # stop after this many epochs without improvement
     train=("2023-01-01", "2023-11-01"),
-    val=("2023-11-01", "2024-01-01"),
-    test=("2024-01-01", "2025-01-01"),
+    val=("2024-01-01", "2024-07-01"),
+    test=("2024-07-01", "2025-01-01"),
     gaps=asdict(GapConfig()),
     seed=SEED,
     penalty=0.1,            # weight of the physics loss (lambda)
@@ -370,7 +370,7 @@ def main():
                 total += loss.item()
                 tot_data += data.item()
                 tot_phys += phys.item()
-                tot_volt += float(volt)                # works for a tensor and a plain number
+                tot_volt += volt.item() if torch.is_tensor(volt) else float(volt)         
                 batches += 1
 
             v = evaluate(model, loaders["val"], y_scale, device)
