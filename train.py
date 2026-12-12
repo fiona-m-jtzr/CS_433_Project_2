@@ -84,38 +84,43 @@ WANDB = dict(
 )
 
 CFG = dict(
-    data_loss="mae",        # data loss on hidden values: "mae" (median) or "mse" (mean)
+    # --- run and model ---
     name="no_name",
-    window=96,          # 1 day
-    stride=96,          # = window: no overlap
-    eval_window=0,          # validation/test windows in steps, no overlap (0 = same as window)
-    use_slack=True,         # substation P, Q as input
+    model="gnn",            # "gnn" (MP only), "gru" (GRU only), "grin_lite", "stgnn"
+    graph="physical",       # "physical" (all buses and cables) or "kron" (meters + substation only)
+    k_neighbours=8,         # kron: electrically closest meters per meter
+    gnn_slack="every",      # GNN, GRIN-lite: substation injection "none", "input" or "every"
+    kernel_size=3,          # STGNN: width of the causal temporal convolutions, in time steps
+    first_stage_weight=1.0, # GRIN-lite: weight of the loss on the first-stage predictions
     hidden=64,
     layers=3,
+    # --- data ---
+    data_loss="mae",        # data loss on hidden values: "mae" (median) or "mse" (mean)
+    use_slack=True,         # substation P, Q as input
+    window=96,              # 1 day
+    stride=96,              # = window: no overlap
+    eval_window=0,          # validation/test windows in steps, no overlap (0 = same as window)
+    # --- training ---
     lr=1e-3,
     lr_schedule="cosine",
-    lr_min=1e-4,            # cosine: final learning rate 
+    lr_min=1e-4,            # cosine: final learning rate
     grad_clip=5.0,          # max gradient norm
     batch_size=4,           # windows (grids) per batch
     workers=0,              # CPU processes preparing batches (use 8 on the cluster)
     epochs=5,
     patience=6,             # stop after this many epochs without improvement
+    penalty=0.1,            # weight of the physics loss (lambda)
+    penalty_V=0.1,          # weight of the voltage loss (lambda_V; 0 = off)
+    penalty_warmup=3,       # epochs over which lambda and lambda_V rise from 0
+    l2_reg=1e-4,            # weight of the L2 penalty on the model weights (0 = off)
+    # --- grids and periods ---
+    max_train_grids=0,      # use only the first n training grids (0 = all); for learning curves
+    single_grid="",         # one grid for train, val and test (temporal split only); "" = off
     train=("2023-01-01", "2024-01-01"),
     val=("2024-01-01", "2024-07-01"),
     test=("2024-07-01", "2025-01-01"),
     gaps=asdict(GapConfig()),
     seed=SEED,
-    penalty=0.1,            # weight of the physics loss (lambda)
-    penalty_V=0.1,          # weight of the voltage loss (lambda_V; 0 = off)
-    penalty_warmup=3,       # epochs over which lambda and lambda_V rise from 0
-    model="gnn",            # "gnn" (MP only), "gru" (GRU only), "grin_lite"
-    first_stage_weight=1.0, # GRINLite: weight of the loss on the first-stage predictions
-    graph="physical",       # "physical" (all buses and cables) or "kron" (meters + substation only)
-    k_neighbours=8,         # kron: electrically closest meters per meter
-    l2_reg=1e-4,             # weight of the L2 penalty on the model weights (0 = off, as in GRIN)
-    max_train_grids=0,      # use only the first n training grids (0 = all); for learning curves
-    single_grid="",         # specify one grid topology for train, test, val
-    gnn_slack="every",
 )
 
 def main():

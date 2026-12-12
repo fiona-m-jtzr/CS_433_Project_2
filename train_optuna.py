@@ -61,33 +61,37 @@ from src.command_interface import parse_args, between
 from src.model.build import build_model
 
 CFG = dict(
-    data_loss="mae",        # data loss on hidden values: "mae" (median) or "mse" (mean)
+    # --- run and model ---
     name="tune-gnn",
-    model="gnn",            # "gnn" (MP only), "gru" (GRU only), "grin_lite"
+    model="gnn",            # "gnn" (MP only), "gru" (GRU only), "grin_lite", "stgnn"
     graph="physical",       # "physical" (all buses and cables) or "kron" (meters + substation only)
     k_neighbours=8,         # kron: electrically closest meters per meter
+    gnn_slack="every",      # GNN, GRIN-lite: substation injection "none", "input" or "every"
+    kernel_size=3,          # STGNN: width of the causal temporal convolutions (tuned for stgnn)
     first_stage_weight=1.0, # GRIN-lite: weight of the loss on the first-stage predictions
-    eval_window=288,        # validation windows (3 days), the same for every trial
+    # --- data ---
+    data_loss="mae",        # data loss on hidden values: "mae" (median) or "mse" (mean)
     use_slack=True,         # substation P, Q as input
+    eval_window=288,        # validation windows (3 days), the same for every trial
+    # --- training ---
     lr_schedule="cosine",
     lr_min=1e-4,            # cosine: final learning rate
+    workers=8,              # CPU processes preparing batches (0 on a laptop)
     epochs=20,              # per trial (also the length of the cosine schedule)
     patience=5,             # early stopping within a trial
     penalty_warmup=3,       # epochs over which lambda and lambda_V rise from 0
-    workers=8,              # CPU processes preparing batches (0 on a laptop)
-    max_train_grids=0,     # training grids used for tuning (0 = all); fewer = faster
+    # --- grids and periods ---
+    max_train_grids=0,      # training grids used for tuning (0 = all); fewer = faster
     single_grid="",         # one grid for train, val and test (temporal split only); "" = off
-    gnn_slack="every",
     train=("2023-01-01", "2024-01-01"),
     val=("2024-01-01", "2024-07-01"),
     test=("2024-07-01", "2025-01-01"),   # not used for tuning, only passed on to train.py
     gaps=asdict(GapConfig()),
     seed=SEED,
+    # --- Optuna ---
     n_trials=30,            # number of trials (in this job)
-    study_name="tune-gnn", # same name + same storage = resume / extend the study
+    study_name="tune-gnn",  # same name + same storage = resume / extend the study
     storage="sqlite:///optuna.db",
-
-
 )
 
 
@@ -110,6 +114,14 @@ RANGES = {
         L_window=[96, 192, 288, 672], # 1, 2, 3 or 7 days
         L_hidden=[32, 64, 128],
         L_layers=[1, 2, 3],           # stacked GRU layers
+        L_batch_size=[4, 8, 16],
+        L_l2_reg=[1e-7, 1e-4],
+    ),
+    "stgnn": dict(                    # STGNN-DAE (Kuppannagari et al. 2021), causal
+        L_window=[96, 192, 288],
+        L_hidden=[32, 64, 128],
+        L_layers=[1, 2, 3],           # ST blocks
+        L_kernel_size=[2, 3, 5, 7],   # causal temporal convolution: 30 min to 1h45 per conv
         L_batch_size=[4, 8, 16],
         L_l2_reg=[1e-7, 1e-4],
     ),
@@ -136,6 +148,8 @@ def objective(trial, cfg, device, get_train, val, stats, consts, base_val):
         "batch_size": trial.suggest_categorical("batch_size", cfg["L_batch_size"]),
         "window": trial.suggest_categorical("window", cfg["L_window"]),
     }
+    if "L_kernel_size" in cfg:                       # models with a temporal convolution (stgnn)
+        params["kernel_size"] = trial.suggest_categorical("kernel_size", cfg["L_kernel_size"])
     params["stride"] = params["window"]                          # no overlap
     print(f"\n--- trial {trial.number}: {params}")
     train = get_train(params["window"], params["stride"])        # cached per window
@@ -153,7 +167,8 @@ def objective(trial, cfg, device, get_train, val, stats, consts, base_val):
     s = train[0]
     sizes = dict(in_dim=s.x.shape[-1], static_dim=s.x_static.shape[-1],
                  edge_dim=s.edge_attr.shape[-1], out_dim=s.y.shape[-1])
-    model = build_model(cfg, params["hidden"], params["layers"], sizes).to(device)
+    model_cfg = {**cfg, "kernel_size": params.get("kernel_size", cfg["kernel_size"])}
+    model = build_model(model_cfg, params["hidden"], params["layers"], sizes).to(device)
     print(f"model: {sum(p.numel() for p in model.parameters()):,} parameters")
 
     opt = torch.optim.Adam(model.parameters(), lr=params["lr"])
@@ -242,7 +257,7 @@ def objective(trial, cfg, device, get_train, val, stats, consts, base_val):
 
 def train_command(best_cfg):
     """train.py options that reproduce the best trial, on all training grids."""
-    keys = ["model", "graph", "k_neighbours", "first_stage_weight", "use_slack", "data_loss",
+    keys = ["model", "graph", "kernel_size", "k_neighbours", "first_stage_weight", "use_slack", "data_loss",
         "gnn_slack", "window", "stride", "eval_window", "hidden", "layers", "lr", "lr_schedule",
         "lr_min", "grad_clip", "batch_size", "penalty", "penalty_V", "penalty_warmup", "l2_reg"]
     opts = [f"--{k} {best_cfg[k]}" for k in keys]
@@ -267,7 +282,7 @@ def main():
     CFG.update(COMMON_RANGES)
     CFG.update(RANGES[CFG["model"]])             # the search ranges of this model
     # the physical graph needs more hops to reach other meters than the Kron graph
-    PHYSICAL_LAYERS = {"gnn": [3, 4, 6, 8], "grin_lite": [1, 2, 3, 4]}
+    PHYSICAL_LAYERS = {"gnn": [3, 4, 6, 8], "grin_lite": [1, 2, 3, 4], "stgnn": [2, 3, 4, 6]}
     if CFG["graph"] == "physical" and CFG["model"] in PHYSICAL_LAYERS:
         CFG["L_layers"] = PHYSICAL_LAYERS[CFG["model"]]
     print("settings:", json.dumps(CFG, indent=2))

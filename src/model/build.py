@@ -2,6 +2,7 @@
 """Turn model names into models for both train.py and train_optuna.py."""
 from src.model.GNN import GNN
 from src.model.GRU import GRU
+from src.model.STGNN import STGNN
 from src.model.GRIN_lite import GRINLite
 
 MODELS = ("gnn", "gru", "grin_lite")
@@ -15,6 +16,8 @@ def build_model(cfg, hidden, layers, sizes):
         return GNN(hidden=hidden, layers=layers, slack=cfg["gnn_slack"], **sizes)
     if name == "gru":                    # GRU only (purely temporal)
         return GRU(hidden=hidden, layers=layers, **sizes)
+    if name == "stgnn":                  # STGNN-DAE: causal temporal conv -> GCN -> temporal conv
+        return STGNN(hidden=hidden, layers=layers, kernel_size=cfg["kernel_size"], **sizes)
     if name == "grin_lite":              # GRIN with a standard GRU cell
         return GRINLite(hidden=hidden, layers=layers, slack=cfg["gnn_slack"], **sizes)
     raise ValueError(f"unknown model {name!r}: use one of {MODELS}")
