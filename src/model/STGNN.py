@@ -9,8 +9,8 @@ the ST-block design of STGCN (Yu et al., IJCAI 2018):
         out = A * sigmoid(B),  [A, B] = Conv1d(x)        (learned gate per channel and time step)
 
 Differences to the paper:
-    - "same" padding over time (the window keeps its length, needed for imputation; the
-      paper's convolutions shorten it), centred, so both past and future steps are used
+    - causal padding over time: the window keeps its length (needed for imputation; the
+      paper's convolutions shorten it), and step t only uses steps up to t (no future)
     - residual connections and LayerNorm around each block (as in GNN.py), so several blocks
       can be stacked (layers = number of ST blocks)
     - the masking / denoising is done by the dataset (artificial gaps), as for all models

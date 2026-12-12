@@ -5,7 +5,7 @@ from src.model.GRU import GRU
 from src.model.STGNN import STGNN
 from src.model.GRIN_lite import GRINLite
 
-MODELS = ("gnn", "gru", "grin_lite")
+MODELS = ("gnn", "gru", "stgnn", "grin_lite")
 
 def build_model(cfg, hidden, layers, sizes):
     """cfg: settings (model, gnn_slack);

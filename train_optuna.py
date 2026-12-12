@@ -65,7 +65,6 @@ CFG = dict(
     name="tune-gnn",
     model="gnn",            # "gnn" (MP only), "gru" (GRU only), "grin_lite", "stgnn"
     graph="physical",       # "physical" (all buses and cables) or "kron" (meters + substation only)
-    k_neighbours=8,         # kron: electrically closest meters per meter
     gnn_slack="every",      # GNN, GRIN-lite: substation injection "none", "input" or "every"
     kernel_size=3,          # STGNN: width of the causal temporal convolutions (tuned for stgnn)
     first_stage_weight=1.0, # GRIN-lite: weight of the loss on the first-stage predictions
@@ -121,7 +120,7 @@ RANGES = {
         L_window=[96, 192, 288],
         L_hidden=[32, 64, 128],
         L_layers=[1, 2, 3],           # ST blocks
-        L_kernel_size=[2, 3, 5, 7],   # causal temporal convolution: 30 min to 1h45 per conv
+        L_kernel_size=[2, 3, 5, 7],   # causal temporal convolution
         L_batch_size=[4, 8, 16],
         L_l2_reg=[1e-7, 1e-4],
     ),
@@ -257,7 +256,7 @@ def objective(trial, cfg, device, get_train, val, stats, consts, base_val):
 
 def train_command(best_cfg):
     """train.py options that reproduce the best trial, on all training grids."""
-    keys = ["model", "graph", "kernel_size", "k_neighbours", "first_stage_weight", "use_slack", "data_loss",
+    keys = ["model", "graph", "kernel_size", "first_stage_weight", "use_slack", "data_loss",
         "gnn_slack", "window", "stride", "eval_window", "hidden", "layers", "lr", "lr_schedule",
         "lr_min", "grad_clip", "batch_size", "penalty", "penalty_V", "penalty_warmup", "l2_reg"]
     opts = [f"--{k} {best_cfg[k]}" for k in keys]
@@ -310,15 +309,12 @@ def main():
 
     gaps = GapConfig(**CFG["gaps"])
     common = dict(use_slack=CFG["use_slack"], gaps=gaps, data_dir=PRO_DIR, seed=CFG["seed"])
-    if CFG["graph"] == "kron":
-        Dataset, extra = KronImputationDataset, dict(k_neighbours=CFG["k_neighbours"])
-    else:
-        Dataset, extra = ImputationDataset, {}
+    Dataset = KronImputationDataset if CFG["graph"] == "kron" else ImputationDataset
     steps_train = between(*CFG["train"])
 
     # normalisation and physics constants do not depend on the window: compute them once
     ref = Dataset(train_grids, steps=steps_train, window=CFG["eval_window"],
-                  stride=CFG["eval_window"], **common, **extra)
+                  stride=CFG["eval_window"], **common)
     stats = fit_stats(ref)                       # from the training period only
     consts = build_constants(ref, device)
 
@@ -327,14 +323,14 @@ def main():
         """Training dataset for one (window, stride), built once and reused by later trials."""
         if (window, stride) not in cache:
             ds = Dataset(train_grids, steps=steps_train, window=window, stride=stride,
-                         **common, **extra)
+                         **common)
             ds.stats = stats
             cache[(window, stride)] = ds
         return cache[(window, stride)]
 
     # validation: the same windows and gaps for every trial
     val = Dataset(val_grids, steps=between(*CFG["val"]), window=CFG["eval_window"],
-                  stride=CFG["eval_window"], stats=stats, fixed_gaps=True, **common, **extra)
+                  stride=CFG["eval_window"], stats=stats, fixed_gaps=True, **common)
     print(f"validation windows: {len(val)} (window {CFG['eval_window']})")
 
     base_val = evaluate_baselines(DataLoader(val, batch_size=8), stats, device)

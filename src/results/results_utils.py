@@ -42,9 +42,8 @@ from src.model.build import MODELS, build_model
 QUANTITIES = [("p_kw", "P", "kW"), ("q_kvar", "Q", "kvar"), ("v_pct", "V", "% of nominal")]
 
 # settings that older runs did not have yet: the values that reproduce their models
-OLD_DEFAULTS = dict(gnn_slack="none", kernel_size=3, graph="physical", k_neighbours=8,
-                    use_slack=True, data_loss="mae", eval_window=0, max_train_grids=0,
-                    single_grid="")
+OLD_DEFAULTS = dict(gnn_slack="none", kernel_size=3, graph="physical", use_slack=True, data_loss="mae", eval_window=0, 
+                    max_train_grids=0, single_grid="")
 
 
 # ------------------------------------------------------------------ loading a run
@@ -72,20 +71,16 @@ def load_run(folder, device):
     train_grids, test_grids = grids(cfg)
     common = dict(use_slack=cfg["use_slack"], gaps=GapConfig(**cfg["gaps"]),
                   data_dir=PRO_DIR, seed=cfg["seed"])
-    if cfg["graph"] == "kron":
-        Dataset, extra = KronImputationDataset, dict(k_neighbours=cfg["k_neighbours"])
-    else:
-        Dataset, extra = ImputationDataset, {}
-
+    Dataset = KronImputationDataset if CFG["graph"] == "kron" else ImputationDataset
     if "profile" not in stats:                   # runs from before the baselines: rebuild it
         print("  stats.npz has no profile (older run): computing it from the training period")
         train = Dataset(train_grids, steps=between(*cfg["train"]), window=cfg["window"],
-                        stride=cfg["window"], **common, **extra)
+                        stride=cfg["window"], **common)
         stats["profile"] = fit_stats(train)["profile"]
 
     ew = cfg["eval_window"] or cfg["window"]     # test windows as in train.py
     test = Dataset(test_grids, steps=between(*cfg["test"]), window=ew, stride=ew,
-                   stats=stats, fixed_gaps=True, **common, **extra)
+                   stats=stats, fixed_gaps=True, **common)
 
     s = test[0]
     sizes = dict(in_dim=s.x.shape[-1], static_dim=s.x_static.shape[-1],

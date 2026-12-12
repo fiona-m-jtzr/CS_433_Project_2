@@ -88,7 +88,6 @@ CFG = dict(
     name="no_name",
     model="gnn",            # "gnn" (MP only), "gru" (GRU only), "grin_lite", "stgnn"
     graph="physical",       # "physical" (all buses and cables) or "kron" (meters + substation only)
-    k_neighbours=8,         # kron: electrically closest meters per meter
     gnn_slack="every",      # GNN, GRIN-lite: substation injection "none", "input" or "every"
     kernel_size=3,          # STGNN: width of the causal temporal convolutions, in time steps
     first_stage_weight=1.0, # GRIN-lite: weight of the loss on the first-stage predictions
@@ -168,18 +167,15 @@ def main():
     gaps = GapConfig(**CFG["gaps"])
     common = dict(use_slack=CFG["use_slack"], gaps=gaps, data_dir=PRO_DIR, seed=CFG["seed"])
     ew = CFG["eval_window"] or CFG["window"]     # validation/test window (0 = training window)
-    if CFG["graph"] == "kron":
-        Dataset, extra = KronImputationDataset, dict(k_neighbours=CFG["k_neighbours"])
-    else:
-        Dataset, extra = ImputationDataset, {}
+    Dataset = KronImputationDataset if CFG["graph"] == "kron" else ImputationDataset
     train = Dataset(train_grids, steps=between(*CFG["train"]), window=CFG["window"],
-                    stride=CFG["stride"], **common, **extra)
+                    stride=CFG["stride"], **common)
     stats = fit_stats(train)                     # from the training period only
     train.stats = stats
     val = Dataset(val_grids, steps=between(*CFG["val"]), window=ew, stride=ew,
-                  stats=stats, fixed_gaps=True, **common, **extra)
+                  stats=stats, fixed_gaps=True, **common)
     test = Dataset(test_grids, steps=between(*CFG["test"]), window=ew, stride=ew,
-                   stats=stats, fixed_gaps=True, **common, **extra)
+                   stats=stats, fixed_gaps=True, **common)
     print(f"windows: {len(train)} train (length {CFG['window']}), "
           f"{len(val)} validation, {len(test)} test (length {ew})")
 
