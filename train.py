@@ -59,14 +59,17 @@ import wandb
 from torch_geometric.loader import DataLoader
 
 from config import PRO_DIR, RUNS_DIR, SEED
-from src.data.dataset import GapConfig, ImputationDataset, fit_stats, masked_mae
+from src.data.dataset import GapConfig, ImputationDataset, fit_stats
 from src.data.dataset_kron_reduction import KronImputationDataset
 from src.model.GNN import GNN
 from src.model.GRU import GRU
 from src.model.GRIN_lite import GRINLite
 from src.model.gnn_model import ImputationGNN
 from src.model.GRIN import ImputationGRIN
-from src.physics.physics_loss import combined_loss, build_constants
+
+from src.loss.mae_loss import masked_mae
+from src.loss.combined_loss import combined_loss
+from src.loss.physics_loss import build_constants
 
 GRIN_LIKE = ("grin", "grin_lite")    # models with a first stage (first-stage loss)
 

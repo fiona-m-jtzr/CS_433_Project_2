@@ -200,14 +200,6 @@ def to_physical(values, stats):
     """Scaled P, Q , V -> kW, kvar , p.u."""
     return values * stats["y_scale"] + stats.get("y_shift", 0)
 
-
-def masked_mae(pred, target, mask):
-    """Mean absolute error over the hidden values only (torch tensors).
-    pred, target: [N, W, 3]; mask: [N, W]."""
-    m = mask.unsqueeze(-1).expand_as(target)
-    return (pred - target).abs()[m].mean()
-
-
 # ----------------------------------------------------------------------- helpers
 def year(y):
     """Step filter: only time steps in the given year, e.g. steps=year(2023)."""
