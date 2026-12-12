@@ -16,8 +16,9 @@ def build_model(cfg, hidden, layers, sizes):
         return GNN(hidden=hidden, layers=layers, slack=cfg["gnn_slack"], **sizes)
     if name == "gru":                    # GRU only (purely temporal)
         return GRU(hidden=hidden, layers=layers, **sizes)
-    if name == "stgnn":                  # STGNN-DAE: causal temporal conv -> GCN -> temporal conv
-        return STGNN(hidden=hidden, layers=layers, kernel_size=cfg["kernel_size"], **sizes)
+    if name == "stgnn":                  # STGNN-DAE: causal temporal conv -> graph conv -> temporal conv
+        return STGNN(hidden=hidden, layers=layers, kernel_size=cfg["kernel_size"],
+                     graph_conv=cfg["graph_conv"], **sizes)
     if name == "grin_lite":              # GRIN with a standard GRU cell
         return GRINLite(hidden=hidden, layers=layers, slack=cfg["gnn_slack"], **sizes)
     raise ValueError(f"unknown model {name!r}: use one of {MODELS}")

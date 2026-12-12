@@ -20,7 +20,7 @@ Differences to the paper:
 """
 import torch
 import torch.nn as nn
-from torch_geometric.nn import GCNConv
+from torch_geometric.nn import GCNConv, GraphConv
 import torch.nn.functional as F
 
 
@@ -40,18 +40,24 @@ class GatedTemporalConv(nn.Module):
 
 
 class STBlock(nn.Module):
-    """Temporal -> spatial -> temporal, with a residual connection and LayerNorm."""
+    """Temporal -> spatial -> temporal, with a residual connection and LayerNorm.
+    graph_conv: "gcn" (normalised average, as in the paper) or "sum" (GraphConv, sums
+    over the neighbours: keeps how many there are, as power flows add up)."""
 
-    def __init__(self, hidden, kernel_size=3):
+    def __init__(self, hidden, kernel_size=3, graph_conv="gcn"):
         super().__init__()
         self.t1 = GatedTemporalConv(hidden, kernel_size)
-        self.gcn = GCNConv(hidden, hidden)              # symmetric-normalised GCN, as in the paper
+        if graph_conv == "gcn":
+            self.gcn = GCNConv(hidden, hidden)
+        elif graph_conv == "sum":
+            self.gcn = GraphConv(hidden, hidden, aggr="add")
+        else:
+            raise ValueError(f"graph_conv must be 'gcn' or 'sum', not {graph_conv!r}")
         self.t2 = GatedTemporalConv(hidden, kernel_size)
-        self.norm = nn.LayerNorm(hidden)
-
+        self.norm = nn.LayerNorm(hidden)                     # residual
     def forward(self, h, edge_index):
         z = self.t1(h)                                  # [N, W, H]
-        z = self.gcn(z.transpose(0, 1), edge_index)     # [W, N, H]: GCN on every time step (nodes at dim -2)
+        z = self.gcn(z.transpose(0, 1), edge_index)     # [W, N, H]: graph conv on every time step
         z = torch.relu(z).transpose(0, 1)               # back to [N, W, H]
         z = self.t2(z)
         return self.norm(h + z)                         # residual
@@ -64,13 +70,13 @@ class STGNN(nn.Module):
     edge_dim is accepted for the common interface; plain GCN does not use edge features."""
 
     def __init__(self, hidden=64, layers=2, in_dim=10, static_dim=4, edge_dim=7, out_dim=3,
-                 kernel_size=3):
+                 kernel_size=3, graph_conv="gcn"):
         super().__init__()
         self.embed = nn.Sequential(
             nn.Linear(in_dim + static_dim, hidden), nn.GELU(),
             nn.Linear(hidden, hidden),
         )
-        self.blocks = nn.ModuleList([STBlock(hidden, kernel_size) for _ in range(layers)])
+        self.blocks = nn.ModuleList([STBlock(hidden, kernel_size, graph_conv) for _ in range(layers)])
         self.head = nn.Sequential(
             nn.Linear(hidden, hidden), nn.GELU(),
             nn.Linear(hidden, out_dim),

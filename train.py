@@ -90,6 +90,7 @@ CFG = dict(
     graph="physical",       # "physical" (all buses and cables) or "kron" (meters + substation only)
     gnn_slack="every",      # GNN, GRIN-lite: substation injection "none", "input" or "every"
     kernel_size=3,          # STGNN: width of the causal temporal convolutions, in time steps
+    graph_conv="gcn",       # STGNN: graph step "gcn" (normalised average) or "sum" (GraphConv)
     first_stage_weight=1.0, # GRIN-lite: weight of the loss on the first-stage predictions
     hidden=64,
     layers=3,
