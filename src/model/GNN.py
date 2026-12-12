@@ -12,7 +12,7 @@ class EdgeMessageLayer(MessagePassing):
     The message from neighbour j is scaled by a gate computed from edge_attr."""
 
     def __init__(self, hidden, edge_dim):
-        super().__init__(aggr="mean", node_dim=0)
+        super().__init__(aggr="add", node_dim=0)
         self.msg = nn.Linear(hidden, hidden)
         self.gate = nn.Linear(edge_dim, hidden)
         self.update_mlp = nn.Sequential(
