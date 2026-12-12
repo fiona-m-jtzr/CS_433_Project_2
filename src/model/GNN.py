@@ -11,8 +11,10 @@ class EdgeMessageLayer(MessagePassing):
     x : [N, W, H]  (node_dim=0 -> node dimension is the 1st one)
     The message from neighbour j is scaled by a gate computed from edge_attr."""
 
-    def __init__(self, hidden, edge_dim):
-        super().__init__(aggr="add", node_dim=0)
+    def __init__(self, hidden, edge_dim, aggr="mean"):
+        if aggr not in ("mean", "sum"):
+            raise ValueError(f"aggr must be 'mean' or 'sum', not {aggr!r}")
+        super().__init__(aggr="add" if aggr == "sum" else "mean", node_dim=0)
         self.msg = nn.Linear(hidden, hidden)
         self.gate = nn.Linear(edge_dim, hidden)
         self.update_mlp = nn.Sequential(
@@ -71,10 +73,12 @@ class GNN(nn.Module):
         "none"  : only through the edges (layers hops from the substation)
         "input" : the slack state is injected into every node once, after the embedding
         "every" : injected after the embedding and after every message-passing layer
+    aggr: how neighbour messages are combined: "mean" or "sum" (keeps how many there are,
+          as power flows add up)
     """
 
     def __init__(self, hidden=64, layers=3, in_dim=10, static_dim=4, edge_dim=7, out_dim=3,
-                 slack="every"):
+                 slack="every", aggr="mean"):
         super().__init__()
         if slack not in ("none", "input", "every"):
             raise ValueError(f"slack must be 'none', 'input' or 'every', not {slack!r}")
@@ -83,7 +87,7 @@ class GNN(nn.Module):
             nn.Linear(in_dim + static_dim, hidden), nn.GELU(),
             nn.Linear(hidden, hidden),
         )
-        self.gnn = nn.ModuleList([EdgeMessageLayer(hidden, edge_dim) for _ in range(layers)])
+        self.gnn = nn.ModuleList([EdgeMessageLayer(hidden, edge_dim, aggr) for _ in range(layers)])
         n_inject = {"none": 0, "input": 1, "every": layers + 1}[slack]
         self.inject = nn.ModuleList([SlackInjection(hidden) for _ in range(n_inject)])
         self.head = nn.Sequential(

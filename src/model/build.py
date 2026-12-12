@@ -13,7 +13,7 @@ def build_model(cfg, hidden, layers, sizes):
     sizes: in_dim, static_dim, edge_dim, out_dim from a sample."""
     name = cfg["model"]
     if name == "gnn":                    # message passing only (purely spatial)
-        return GNN(hidden=hidden, layers=layers, slack=cfg["gnn_slack"], **sizes)
+        return GNN(hidden=hidden, layers=layers, slack=cfg["gnn_slack"], aggr=cfg["aggr"], **sizes)
     if name == "gru":                    # GRU only (purely temporal)
         return GRU(hidden=hidden, layers=layers, **sizes)
     if name == "stgnn":                  # STGNN-DAE: causal temporal conv -> graph conv -> temporal conv

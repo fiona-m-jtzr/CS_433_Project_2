@@ -66,6 +66,7 @@ CFG = dict(
     model="gnn",            # "gnn" (MP only), "gru" (GRU only), "grin_lite", "stgnn"
     graph="physical",       # "physical" (all buses and cables) or "kron" (meters + substation only)
     gnn_slack="every",      # GNN, GRIN-lite: substation injection "none", "input" or "every"
+    aggr="mean",
     kernel_size=3,          # STGNN: width of the causal temporal convolutions (tuned for stgnn)
     graph_conv="gcn",       # STGNN: graph step "gcn" (normalised average) or "sum" (GraphConv)
     first_stage_weight=1.0, # GRIN-lite: weight of the loss on the first-stage predictions
@@ -257,9 +258,10 @@ def objective(trial, cfg, device, get_train, val, stats, consts, base_val):
 
 def train_command(best_cfg):
     """train.py options that reproduce the best trial, on all training grids."""
-    keys = ["model", "graph", "kernel_size", "first_stage_weight", "use_slack", "data_loss",
-        "gnn_slack", "window", "stride", "eval_window", "hidden", "layers", "lr", "lr_schedule",
-        "lr_min", "grad_clip", "batch_size", "penalty", "penalty_V", "penalty_warmup", "l2_reg"]
+    keys = ["model", "graph", "aggr", "kernel_size", "graph_conv", "first_stage_weight", "use_slack",
+            "data_loss", "gnn_slack", "window", "stride", "eval_window", "hidden", "layers", "lr",
+            "lr_schedule", "lr_min", "grad_clip", "batch_size", "penalty", "penalty_V",
+            "penalty_warmup", "l2_reg"]
     opts = [f"--{k} {best_cfg[k]}" for k in keys]
     if best_cfg.get("single_grid"):
         opts.append(f"--single_grid {best_cfg['single_grid']}")

@@ -42,7 +42,7 @@ from src.model.build import MODELS, build_model
 QUANTITIES = [("p_kw", "P", "kW"), ("q_kvar", "Q", "kvar"), ("v_pct", "V", "% of nominal")]
 
 # settings that older runs did not have yet: the values that reproduce their models
-OLD_DEFAULTS = dict(gnn_slack="none", kernel_size=3, graph_conv="gcn", use_slack=True, data_loss="mae", eval_window=0, 
+OLD_DEFAULTS = dict(gnn_slack="none", aggr="mean", kernel_size=3, graph_conv="gcn", use_slack=True, data_loss="mae", eval_window=0, 
                     max_train_grids=0, single_grid="")
 
 
