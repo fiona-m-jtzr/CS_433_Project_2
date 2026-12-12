@@ -10,8 +10,8 @@ trials at the same epoch are stopped early (median pruning). The test set is not
     python tune.py --model grin --graph kron --n_trials 40 --workers 8
     python tune.py --help                            # all options
 
-The search ranges (CFG keys starting with L_) are edited in this file. Everything else
-can also be given on the command line.
+The search ranges are set per model in RANGES below (edit them there): the ranges of the
+chosen --model are used. Everything else can also be given on the command line.
 
 The length of the TRAINING windows is tuned too (L_window), always without overlap
 (stride = window). The
@@ -49,11 +49,12 @@ from src.data.dataset_kron_reduction import KronImputationDataset
 from src.model.GNN import GNN
 from src.model.gnn_model import ImputationGNN
 from src.model.GRIN import ImputationGRIN
+from src.model.GRIN_lite import GRINLite
 from src.physics.physics_loss import combined_loss, build_constants
 
 CFG = dict(
     name="tune-gnn",
-    model="gnn",           # "grin", "gnn" (message passing only) or "gru-gnn" (GRU + message passing)
+    model="gnn",            # "gnn" (MP only), "gru" (GRU only), "grin_light", "grin", "gru-gnn"
     graph="physical",       # "physical" (all buses and cables) or "kron" (meters + substation only)
     k_neighbours=8,         # kron: electrically closest meters per meter
     kernel_size=2,          # GRIN: hops per time step in the GRU gates
@@ -78,18 +79,56 @@ CFG = dict(
     study_name="tune-gnn", # same name + same storage = resume / extend the study
     storage="sqlite:///optuna.db",
 
-    
-    # ---- search ranges for the spatial GNN (kron graph) ----
-    L_window=[96],                    # fixed: the model has no temporal context
-    L_hidden=[32, 64, 128],
-    L_layers=[1, 2, 3],               # message-passing layers; on kron, 1 hop already reaches the neighbours
-    L_batch_size=[8, 16, 32],         # the model is light, larger batches are affordable
-    L_lr=[3e-4, 3e-3],                # log-uniform
-    L_l2_reg=[1e-6, 1e-3],            # log-uniform; higher than for the others, since it overfits quickly
-    L_grad_clip=[5.0, 5.0],           # fixed
-    L_penalty=[0.01, 0.3],            # log-uniform
-    L_penalty_V=[0.01, 1.0],          # log-uniform
+
 )
+
+
+# ---- search ranges per model (edit here); the ranges of --model are used ----
+COMMON_RANGES = dict(
+    L_lr=[3e-4, 3e-3],                # log-uniform
+    L_grad_clip=[1.0, 5.0],           # fixed (made no difference in the first search)
+    L_penalty=[0.01, 0.3],            # log-uniform, weight of the power-balance loss
+    L_penalty_V=[0.01, 1.0],          # log-uniform, weight of the voltage loss
+)
+RANGES = {
+    "gnn": dict(                      # spatial GNN: no temporal context
+        L_window=[96],                # fixed: the window hardly matters for this model
+        L_hidden=[32, 64, 128],
+        L_layers=[1, 2, 3],           # MP layers (kron); on the physical graph try [3, 4, 6, 8]
+        L_batch_size=[8, 16, 32],
+        L_l2_reg=[1e-6, 1e-3],        # higher: this model overfits quickly
+    ),
+    "gru": dict(                      # GRU only: the window is its only context
+        L_window=[96, 192, 288, 672], # 1, 2, 3 or 7 days
+        L_hidden=[32, 64, 128],
+        L_layers=[1, 2, 3],           # stacked GRU layers
+        L_batch_size=[4, 8, 16],
+        L_l2_reg=[1e-7, 1e-4],
+    ),
+    "grin_light": dict(               # GRIN with a standard GRU cell
+        L_window=[96, 192, 288],
+        L_hidden=[32, 64, 128],
+        L_layers=[1, 2],              # hops in the spatial decoder (kron); physical: [1, 2, 3, 4]
+        L_batch_size=[4, 8, 16],
+        L_l2_reg=[1e-7, 1e-4],
+    ),
+    "grin": dict(                     # full GRIN (slow)
+        L_window=[96, 192],
+        L_hidden=[32, 64],
+        L_layers=[1, 2],              # stacked GRU cells
+        L_batch_size=[4, 8],
+        L_l2_reg=[1e-7, 1e-4],
+    ),
+    "gru-gnn": dict(                  # GRU, then message passing
+        L_window=[96, 192, 288, 672],
+        L_hidden=[32, 64, 128],
+        L_layers=[1, 2, 3],
+        L_batch_size=[4, 8, 16],
+        L_l2_reg=[1e-7, 1e-4],
+    ),
+}
+ALIASES = {"grin_lite": "grin_light", "grin-lite": "grin_light"}   # other spellings of the names
+GRIN_LIKE = ("grin", "grin_light")    # models with a first stage (first-stage loss)
 
 
 def parse_args(cfg):
@@ -169,9 +208,16 @@ def build_model(cfg, params, sizes, device):
                               **sizes).to(device)
     if cfg["model"] == "gnn":                    # message passing only
         return GNN(hidden=params["hidden"], layers=params["layers"], **sizes).to(device)
+    if cfg["model"] == "gru":                    # GRU only, no message passing
+        import src.model.GRU as m
+        cls = getattr(m, "GRUImputer", None) or getattr(m, "GRU")   # whichever name the class has
+        return cls(hidden=params["hidden"], layers=params["layers"], **sizes).to(device)
+    if cfg["model"] == "grin_light":             # GRIN with a standard GRU cell
+        return GRINLite(hidden=params["hidden"], layers=params["layers"], **sizes).to(device)
     if cfg["model"] == "gru-gnn":                # GRU, then message passing
         return ImputationGNN(hidden=params["hidden"], layers=params["layers"], **sizes).to(device)
-    raise ValueError(f"unknown model {cfg['model']!r}: use 'grin', 'gnn' or 'gru-gnn'")
+    raise ValueError(f"unknown model {cfg['model']!r}: use one of {sorted(RANGES)}")
+
 
 
 def objective(trial, cfg, device, get_train, val, stats, consts):
@@ -223,7 +269,7 @@ def objective(trial, cfg, device, get_train, val, stats, consts):
             t0, total, tot_data, tot_phys, tot_volt, tot_first, tot_reg, batches = time.time(), 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0
             for d in loaders["train"]:
                 d = d.to(device)
-                if cfg["model"] == "grin":
+                if cfg["model"] in GRIN_LIKE:      # GRIN and GRIN-lite: first-stage loss too
                     pred, first = model(d, return_all=True)
                     loss, data, phys, volt = combined_loss(pred, d, consts, y_scale, y_shift, lam, lam_V)
                     first_loss = masked_mae(first, d.y, d.target_mask)   # first stage, as in GRIN
@@ -293,15 +339,15 @@ def objective(trial, cfg, device, get_train, val, stats, consts):
 def train_command(best_cfg):
     """train.py options that reproduce the best trial, on all training grids."""
     keys = ["model", "graph", "k_neighbours", "kernel_size", "decoder_order", "first_stage_weight",
-            "window", "stride", "hidden", "layers", "lr", "lr_schedule", "lr_min", "grad_clip",
+            "window", "stride", "eval_window", "hidden", "layers", "lr", "lr_schedule", "lr_min", "grad_clip",
             "batch_size", "penalty", "penalty_V", "penalty_warmup", "l2_reg"]
     model = {"gru-gnn": "gru-gnn"}.get(best_cfg["model"], best_cfg["model"])
     opts = [f"--{k} {model if k == 'model' else best_cfg[k]}" for k in keys]
     if best_cfg.get("single_grid"):
         opts.append(f"--single_grid {best_cfg['single_grid']}")
+    # the same periods as the tuning (train.py has its own defaults otherwise)
+    opts += [f"--{p} {best_cfg[p][0]} {best_cfg[p][1]}" for p in ("train", "val", "test")]
     opts += ["--epochs 40", "--patience 8", "--workers 8", f"--name {best_cfg['name']}-best"]
-    # note: train.py validates and tests with its training window; the tuning validated
-    # with eval_window windows (see the docstring of tune.py)
     return "python train.py " + " ".join(opts)
 
 
@@ -310,6 +356,11 @@ def main():
     signal.signal(signal.SIGTERM, lambda *_: sys.exit(1))
 
     CFG.update(parse_args(CFG))
+    CFG["model"] = ALIASES.get(CFG["model"], CFG["model"])
+    if CFG["model"] not in RANGES:
+        raise ValueError(f"unknown model {CFG['model']!r}: use one of {sorted(RANGES)}")
+    CFG.update(COMMON_RANGES)
+    CFG.update(RANGES[CFG["model"]])             # the search ranges of this model
     print("settings:", json.dumps(CFG, indent=2))
     np.random.seed(CFG["seed"])
 
