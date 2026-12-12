@@ -1,0 +1,20 @@
+# src/model/build.py
+"""Turn model names into models for both train.py and train_optuna.py."""
+from src.model.GNN import GNN
+from src.model.GRU import GRU
+from src.model.GRIN_lite import GRINLite
+
+MODELS = ("gnn", "gru", "grin_lite")
+
+def build_model(cfg, hidden, layers, sizes):
+    """cfg: settings (model, gnn_slack);
+    hidden, layers: given separately, because train_optuna.py tunes them;
+    sizes: in_dim, static_dim, edge_dim, out_dim from a sample."""
+    name = cfg["model"]
+    if name == "gnn":                    # message passing only (purely spatial)
+        return GNN(hidden=hidden, layers=layers, slack=cfg["gnn_slack"], **sizes)
+    if name == "gru":                    # GRU only (purely temporal)
+        return GRU(hidden=hidden, layers=layers, **sizes)
+    if name == "grin_lite":              # GRIN with a standard GRU cell
+        return GRINLite(hidden=hidden, layers=layers, slack=cfg["gnn_slack"], **sizes)
+    raise ValueError(f"unknown model {name!r}: use one of {MODELS}")

@@ -1,23 +1,22 @@
 # src/losses/combined_loss.py
 """
 Training loss: data loss + lambda * power balance + lambda_V * voltage drop.
-Data loss from src/loss/mae_loss.py, physics terms from src/loss/physics_loss.py.
+Data loss from src/loss/data_loss.py, physics terms from src/loss/physics_loss.py.
 """
 import torch
 
-from src.loss.mae_loss import masked_mae
+from src.loss.data_loss import masked_mae
 from src.loss.physics_loss import physics_loss, voltage_loss
 
-
-def combined_loss(pred, d, consts, y_scale, y_shift, penalty, penalty_V):
+def combined_loss(pred, d, consts, y_scale, y_shift, penalty, penalty_V, data_loss=masked_mae):
     """
-    Mayeul 01/12/2026: computes the masked MAE and adds Sondre's physical loss.
+    Computes the masked data loss and adds physical loss.
 
-    data loss (masked MAE, normalised) + penalty * power balance loss + penalty_V * voltage drop loss.
+    data loss (masked MAE/MSE, normalised) + penalty * power balance loss + penalty_V * voltage drop loss.
     pred, d.y: [N, W, 3] normalised. consts: from build_constants (physics_loss.py).
     Returns total, data, physics, voltage drop loss.
     """
-    data = masked_mae(pred, d.y, d.target_mask)
+    data = data_loss(pred, d.y, d.target_mask)
     if penalty == 0 and penalty_V == 0:
         return data, data, torch.zeros_like(data), torch.zeros_like(data)
 

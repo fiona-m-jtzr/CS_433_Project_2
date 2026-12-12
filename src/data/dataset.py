@@ -22,9 +22,13 @@ A sample (PyG Data object), N = nodes, W = window, E = edges:
     y            [N, W, 3]  true P, Q, V (meter nodes; 0 elsewhere)
     target_mask  [N, W]     True = hidden real value -> compute the loss here
                             (P, Q and V are hidden together)
+    slot         [W]        time slot of the week, local time: weekday * 96 + quarter hour
+                            (0 = Monday 00:00); for the population-profile baseline
 
 Values are divided by scale factors from the TRAINING set (fit_stats). Multiply
-predictions by stats["y_scale"] to get kW / kvar back (to_physical).
+predictions by stats["y_scale"] to get kW / kvar back (to_physical). fit_stats also
+returns stats["profile"]: the mean P, Q, V of all training meters per time slot of the
+week (physical units), used by the baselines in src/baselines.py.
 """
 
 import sys
@@ -32,6 +36,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 import numpy as np
+import pandas as pd
 import torch
 from torch_geometric.data import Data, Dataset
 
@@ -39,17 +44,26 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[2]))   # project root
 from config import PRO_DIR
 
 METER_EDGE = 6               # column of the "meter connection" type in edge_attr
+SLOTS = 7 * 96               # time slots per week (15-minute steps)
+TIMEZONE = "Europe/Zurich"   # households follow local time
+
+
+def time_slots(timestamps):
+    """Time slot of the week for every time step, in local time:
+    weekday * 96 + quarter hour of the day (0 = Monday 00:00 ... 671 = Sunday 23:45)."""
+    t = pd.to_datetime(np.asarray(timestamps), utc=True).tz_convert(TIMEZONE)
+    return np.asarray(t.dayofweek * 96 + t.hour * 4 + t.minute // 15, dtype=np.int64)
 
 
 # ------------------------------------------------------------------ artificial gaps
 @dataclass
 class GapConfig:
     """How values are hidden."""
-    point_rate: float = 0   # share of values hidden at random single time steps
-    block_prob: float = 0    # chance per meter of one hidden block in the window
+    point_rate: float = 0.0  # share of values hidden at random single time steps
+    block_prob: float = 0.0  # chance per meter of one hidden block in the window
     block_min: int = 0         # shortest block in steps (4 x 15 min = 1 h)
     block_max: int = 0       # longest block in steps (12 h)
-    whole_prob: float = 0.5   # chance per meter that its whole window is hidden
+    whole_prob: float = 0.5  # chance per meter that its whole window is hidden
 
 
 def make_gaps(observed, cfg, rng):
@@ -101,6 +115,7 @@ class ImputationDataset(Dataset):
             if "observed" not in g:
                 raise KeyError(f"{name}.npz has no 'observed' mask; rerun build_dataset.py")
             T = len(g["u"])
+            g["slot"] = time_slots(g["timestamps"])          # [T] time slot of the week
             ok = np.ones(T, bool) if steps is None else np.asarray(steps(g["timestamps"]), bool)
             # number of usable steps in the window that ENDS at t
             n_ok = np.convolve(ok.astype(int), np.ones(self.W, int), "full")[:T]
@@ -162,6 +177,7 @@ class ImputationDataset(Dataset):
         return dict(x=x, x_static=g["x_static"], edge_index=g["edge_index"],
             edge_attr=edge_attr, y=target, target_mask=target_mask,
             slack_pq=g["u"][win].astype(np.float32),      # Added slack_pq for the the physical loss
+            slot=g["slot"][win],                          # time slot of the week (baselines)
             grid=gi, t_end=t)
 
     def get(self, i):
@@ -171,6 +187,7 @@ class ImputationDataset(Dataset):
             edge_attr=torch.from_numpy(s["edge_attr"]),
             y=torch.from_numpy(s["y"]), target_mask=torch.from_numpy(s["target_mask"]),
             slack_pq=torch.from_numpy(s["slack_pq"]),
+            slot=torch.from_numpy(s["slot"]),
             grid=s["grid"], t_end=s["t_end"])
 
     def __getitem__(self, i):
@@ -193,12 +210,31 @@ def fit_stats(ds):
             "y_shift": shift,
             "u_scale": (us.std(0) + 1e-6).astype(np.float32),
             "e_mean": es.mean(0).astype(np.float32),
-            "e_std": (es.std(0) + 1e-6).astype(np.float32)}
+            "e_std": (es.std(0) + 1e-6).astype(np.float32),
+            "profile": population_profile(ds, fallback=ys.mean(0))}
+
+
+def population_profile(ds, fallback):
+    """Mean P, Q, V of all meters of the dataset per time slot of the week
+    [SLOTS, C], physical units, from real values in the dataset's time steps only.
+    Slots without any data get the overall mean (fallback)."""
+    C = len(fallback)
+    total = np.zeros((SLOTS, C))
+    count = np.zeros(SLOTS)
+    for g, ok in zip(ds.grids, ds.step_ok):
+        m = g["observed"] & ok[:, None]                            # [T, L] real values
+        y = np.where(m[..., None], g["y"], 0.0)                    # [T, L, C]
+        np.add.at(total, g["slot"], y.sum(1))
+        np.add.at(count, g["slot"], m.sum(1))
+    prof = total / np.maximum(count, 1)[:, None]
+    prof[count == 0] = fallback
+    return prof.astype(np.float32)
 
 
 def to_physical(values, stats):
     """Scaled P, Q , V -> kW, kvar , p.u."""
     return values * stats["y_scale"] + stats.get("y_shift", 0)
+
 
 # ----------------------------------------------------------------------- helpers
 def year(y):
