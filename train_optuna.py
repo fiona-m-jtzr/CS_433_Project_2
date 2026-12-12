@@ -77,7 +77,7 @@ CFG = dict(
     lr_schedule="cosine",
     lr_min=1e-4,            # cosine: final learning rate
     workers=8,              # CPU processes preparing batches (0 on a laptop)
-    epochs=30,              # per trial (also the length of the cosine schedule)
+    epochs=15,              # per trial (also the length of the cosine schedule)
     patience=10,             # early stopping within a trial
     penalty_warmup=3,       # epochs over which lambda and lambda_V rise from 0
     # --- grids and periods ---
