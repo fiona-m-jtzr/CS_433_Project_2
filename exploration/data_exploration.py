@@ -4,6 +4,7 @@ import numpy as np
 import networkx as nx
 
 DATA_DIR = Path(__file__).resolve().parents[1] / "data" / "processed"
+YEAR_DIR = Path(__file__).resolve().parents[1] / "data" / "year_profiles"
 FIG_DIR = Path(__file__).resolve().parent / "figures"   
 FIG_DIR.mkdir(exist_ok=True)       
 
@@ -12,6 +13,12 @@ def load_data(data_dir = DATA_DIR):
     print(f'{len(grids)} grids found in {data_dir}')
 
     return grids, [g["y"][...,0] for g in grids]
+
+
+def load_year(data_dir = YEAR_DIR):
+    files = sorted(data_dir.glob("*npz"))
+    print(f'{len(files)} grids found in {data_dir}')
+    return [np.load(f)["P"] for f in files]
 
 
 def corr(a, b):
@@ -106,7 +113,9 @@ def grid_graph(g):
 
 
 if __name__ == "__main__":
-    grids, P = load_data()
+    #grids, P = load_data()
+    grids, _ = load_data() 
+    P = load_year()             
     rng = np.random.default_rng(0)
 
        
