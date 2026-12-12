@@ -20,5 +20,5 @@ def build_model(cfg, hidden, layers, sizes):
         return STGNN(hidden=hidden, layers=layers, kernel_size=cfg["kernel_size"],
                      graph_conv=cfg["graph_conv"], **sizes)
     if name == "grin_lite":              # GRIN with a standard GRU cell
-        return GRINLite(hidden=hidden, layers=layers, slack=cfg["gnn_slack"], **sizes)
+        return GRINLite(hidden=hidden, layers=layers, slack=cfg["gnn_slack"], aggr=cfg["aggr"], **sizes)
     raise ValueError(f"unknown model {name!r}: use one of {MODELS}")

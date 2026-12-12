@@ -22,7 +22,7 @@ slack : how the substation information reaches the nodes in the decoder (as in G
     "every" : as "input", and the slack's current state again after every further hop
               (with layers=1, "every" is the same as "input")
 
-Difference to full GRIN (GRIN.py): the GRU gates are ordinary linear layers (nn.GRUCell)
+Difference to full GRIN: the GRU gates are ordinary linear layers (nn.GRUCell)
 instead of message passing; space enters through the spatial decoder only.
 
     x : [N, W, in_dim] = [P, Q, V, visible, calendar...]
@@ -37,7 +37,7 @@ from src.model.GNN import EdgeMessageLayer, SlackInjection, slack_index, IS_SLAC
 
 class GRINLite(nn.Module):
     def __init__(self, hidden=64, layers=1, in_dim=10, static_dim=4, edge_dim=7, out_dim=3,
-                 slack="every"):
+                 slack="every", aggr="mean"):
         super().__init__()
         if slack not in ("none", "input", "every"):
             raise ValueError(f"slack must be 'none', 'input' or 'every', not {slack!r}")
@@ -50,8 +50,8 @@ class GRINLite(nn.Module):
         self.cell = nn.GRUCell(cell_in, hidden)              # temporal part (as in GRU.py, one step)
         self.first_stage = nn.Linear(hidden, out_dim)
         self.dec_in = nn.Linear(cell_in + hidden, hidden)    # [x1, mask, u, h] -> hidden
-        self.mp = EdgeMessageLayer(hidden, edge_dim)         # first hop (neighbours only)
-        self.mp_more = nn.ModuleList([EdgeMessageLayer(hidden, edge_dim) for _ in range(layers - 1)])
+        self.mp = EdgeMessageLayer(hidden, edge_dim, aggr)           # first hop (neighbours only)
+        self.mp_more = nn.ModuleList([EdgeMessageLayer(hidden, edge_dim, aggr) for _ in range(layers - 1)])
         n_inject = {"none": 0, "input": 1, "every": layers}[slack]
         self.inject = nn.ModuleList([SlackInjection(hidden) for _ in range(n_inject)])
         self.read_out = nn.Sequential(nn.Linear(2 * hidden, hidden), nn.GELU(),

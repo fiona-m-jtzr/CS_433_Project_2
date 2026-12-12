@@ -61,14 +61,14 @@ from src.training import train_epoch
 
 CFG = dict(
     # --- run and model ---
-    name="tune-gnn",
+    name="no_name",
     model="gnn",            # "gnn" (MP only), "gru" (GRU only), "grin_lite", "stgnn"
     graph="physical",       # "physical" (all buses and cables) or "kron" (meters + substation only)
     gnn_slack="every",      # GNN, GRIN-lite: substation injection "none", "input" or "every"
     aggr="mean",            # GNN: combine neighbour messages by "mean" or "sum"
     kernel_size=3,          # STGNN: width of the causal temporal convolutions (tuned for stgnn)
     graph_conv="gcn",       # STGNN: graph step "gcn" (normalised average) or "sum" (GraphConv)
-    first_stage_weight=1.0, # GRIN-lite: weight of the loss on the first-stage predictions
+    first_stage_weight=1.0, # GRIN_lite: weight of the loss on the first-stage predictions
     # --- data ---
     data_loss="mae",        # data loss on hidden values: "mae" (median) or "mse" (mean)
     use_slack=True,         # substation P, Q as input
@@ -77,8 +77,8 @@ CFG = dict(
     lr_schedule="cosine",
     lr_min=1e-4,            # cosine: final learning rate
     workers=8,              # CPU processes preparing batches (0 on a laptop)
-    epochs=20,              # per trial (also the length of the cosine schedule)
-    patience=5,             # early stopping within a trial
+    epochs=30,              # per trial (also the length of the cosine schedule)
+    patience=10,             # early stopping within a trial
     penalty_warmup=3,       # epochs over which lambda and lambda_V rise from 0
     # --- grids and periods ---
     max_train_grids=0,      # training grids used for tuning (0 = all); fewer = faster
@@ -90,7 +90,7 @@ CFG = dict(
     seed=SEED,
     # --- Optuna ---
     n_trials=30,            # number of trials (in this job)
-    study_name="tune-gnn",  # same name + same storage = resume / extend the study
+    study_name="no_name",  # same name + same storage = resume / extend the study
     storage="sqlite:///optuna.db",
 )
 
@@ -246,7 +246,7 @@ def train_command(best_cfg):
         opts.append(f"--single_grid {best_cfg['single_grid']}")
     opts += [f"--{k} {v}" for k, v in best_cfg["gaps"].items()]     # the same gaps as the tuning
     opts += [f"--{p} {best_cfg[p][0]} {best_cfg[p][1]}" for p in ("train", "val", "test")]
-    opts += ["--epochs 40", "--patience 8", "--workers 8", f"--name {best_cfg['name']}-best"]
+    opts += ["--epochs 50", "--patience 10", "--workers 8", f"--name {best_cfg['name']}-best"]
     return "python train.py " + " ".join(opts)
 
 
