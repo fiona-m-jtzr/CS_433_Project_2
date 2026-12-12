@@ -1,4 +1,4 @@
-# src/losses/masked_mae.py
+# src/loss/mae_loss.py
 """Data loss on the hidden values (the artificial gaps of src/data/dataset.py)."""
 
 

@@ -1,12 +1,12 @@
 # src/losses/combined_loss.py
 """
 Training loss: data loss + lambda * power balance + lambda_V * voltage drop.
-Data loss from src/losses/masked_mae.py, physics terms from src/physics/physics_loss.py.
+Data loss from src/loss/mae_loss.py, physics terms from src/loss/physics_loss.py.
 """
 import torch
 
-from src.losses.masked_mae import masked_mae
-from src.physics.physics_loss import physics_loss, voltage_loss
+from src.loss.mae_loss import masked_mae
+from src.loss.physics_loss import physics_loss, voltage_loss
 
 
 def combined_loss(pred, d, consts, y_scale, y_shift, penalty, penalty_V):

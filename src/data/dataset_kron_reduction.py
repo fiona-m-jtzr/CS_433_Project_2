@@ -53,7 +53,7 @@ import numpy as np
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))   # project root
 from config import PRO_DIR
 from src.data.dataset import ImputationDataset, fit_stats, year
-from src.physics.physics_loss import grid_constants
+from src.loss.physics_loss import grid_constants
 
 EDGE_TYPES = ["meter-meter", "meter-slack", "unused"]
 PHYS_KEYS = ("x_static", "edge_index", "edge_attr", "load_nodes", "slack_node")
