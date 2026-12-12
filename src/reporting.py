@@ -29,7 +29,7 @@ def plot_curves(history, path, title, baselines=None):
     a.plot(ep, h["part_total"], "ko-", lw=2, label="total")
     for key, label in (("part_data", "data"), ("part_phys", "physics (λ · residual)"),
                        ("part_volt", "voltage (λ_V · residual)"),
-                       ("part_first", "first stage (GRIN)"), ("part_reg", "L2 regularisation")):
+                       ("part_first", "first stage (GRIN_lite)"), ("part_reg", "L2 regularisation")):
         if h[key].abs().sum() > 0:               # leave out parts that are switched off
             a.plot(ep, h[key], "o-", label=label)
     a.set(title="Training loss and its parts", xlabel="epoch", ylabel="loss")

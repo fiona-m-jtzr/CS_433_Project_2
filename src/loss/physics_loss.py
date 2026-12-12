@@ -1,9 +1,8 @@
 import numpy as np
 import torch
-import torch.nn.functional as F
 import networkx as nx
 
-METER_EDGE = 6 
+from src.data.dataset import METER_EDGE
 
 
 def line_voltage(V_load, D, V):

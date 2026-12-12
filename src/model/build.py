@@ -8,7 +8,7 @@ from src.model.GRIN_lite import GRINLite
 MODELS = ("gnn", "gru", "stgnn", "grin_lite")
 
 def build_model(cfg, hidden, layers, sizes):
-    """cfg: settings (model, gnn_slack);
+    """cfg: model, gnn_slack, aggr, kernel_size, graph_conv;
     hidden, layers: given separately, because train_optuna.py tunes them;
     sizes: in_dim, static_dim, edge_dim, out_dim from a sample."""
     name = cfg["model"]

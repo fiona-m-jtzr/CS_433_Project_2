@@ -45,20 +45,19 @@ import optuna
 import torch
 from torch_geometric.loader import DataLoader
 
-from config import PRO_DIR, RUNS_DIR, SEED
+from config import RUNS_DIR, SEED
 
-from src.data.dataset import GapConfig, ImputationDataset, fit_stats
-from src.data.dataset_kron_reduction import KronImputationDataset
+from src.data.dataset import GapConfig, fit_stats
+from src.data.setup import grid_splits, make_dataset
 
 from src.loss.data_loss import DATA_LOSSES
-from src.loss.combined_loss import combined_loss
 from src.loss.physics_loss import build_constants
-from src.loss.regularisation import l2_penalty
 
 from src.evaluation import evaluate
 from src.baselines import evaluate_baselines
-from src.command_interface import parse_args, between
+from src.command_interface import parse_args
 from src.model.build import build_model
+from src.training import train_epoch
 
 CFG = dict(
     # --- run and model ---
@@ -66,7 +65,7 @@ CFG = dict(
     model="gnn",            # "gnn" (MP only), "gru" (GRU only), "grin_lite", "stgnn"
     graph="physical",       # "physical" (all buses and cables) or "kron" (meters + substation only)
     gnn_slack="every",      # GNN, GRIN-lite: substation injection "none", "input" or "every"
-    aggr="mean",
+    aggr="mean",            # GNN: combine neighbour messages by "mean" or "sum"
     kernel_size=3,          # STGNN: width of the causal temporal convolutions (tuned for stgnn)
     graph_conv="gcn",       # STGNN: graph step "gcn" (normalised average) or "sum" (GraphConv)
     first_stage_weight=1.0, # GRIN-lite: weight of the loss on the first-stage predictions
@@ -181,36 +180,16 @@ def objective(trial, cfg, device, get_train, val, stats, consts, base_val):
     best, wait, best_epoch = float("inf"), 0, 0
     loss_fn = DATA_LOSSES[cfg["data_loss"]]
     score_key = "val_MSE" if cfg["data_loss"] == "mse" else "val_MAE"   # same measure as training
+    first_stage_weight = cfg["first_stage_weight"] if cfg["model"] == "grin_lite" else 0.0
     try:
         for epoch in range(1, cfg["epochs"] + 1):
             warmup = min(1.0, epoch / max(cfg["penalty_warmup"], 1))
             lam, lam_V = params["penalty"] * warmup, params["penalty_V"] * warmup
-            model.train()
-            t0, total, tot_data, tot_phys, tot_volt, tot_first, tot_reg, batches = time.time(), 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0
-            for d in loaders["train"]:
-                d = d.to(device)
-                if cfg["model"] == "grin_lite":      # GRINLite: first-stage loss too
-                    pred, first = model(d, return_all=True)
-                    loss, data, phys, volt = combined_loss(pred, d, consts, y_scale, y_shift, lam, lam_V, data_loss=loss_fn)
-                    first_loss = loss_fn(first, d.y, d.target_mask)
-                    loss = loss + cfg["first_stage_weight"] * first_loss
-                    tot_first += first_loss.item()
-                else:
-                    pred = model(d)
-                    loss, data, phys, volt = combined_loss(pred, d, consts, y_scale, y_shift, lam, lam_V, data_loss=loss_fn)
-                reg = params["l2_reg"] * l2_penalty(model)              # weighted L2 penalty
-                loss = loss + reg
-                opt.zero_grad()
-                loss.backward()
-                torch.nn.utils.clip_grad_norm_(model.parameters(), params["grad_clip"])
-                opt.step()
-                total += loss.item()
-                tot_data += data.item()
-                tot_phys += phys.item() if torch.is_tensor(phys) else float(phys)
-                tot_volt += volt.item() if torch.is_tensor(volt) else float(volt)
-                tot_reg += reg.item()
-                batches += 1
-
+            t0 = time.time()
+            tr = train_epoch(model, loaders["train"], opt, device, consts, y_scale, y_shift,
+                             loss_fn, lam, lam_V, l2_reg=params["l2_reg"],
+                             grad_clip=params["grad_clip"], first_stage_weight=first_stage_weight)
+            
             v = evaluate(model, loaders["val"], y_scale, device)
             score = v[score_key]                 # val_MAE or val_MSE: the same measure as the training loss
             if cfg["lr_schedule"] == "cosine":
@@ -218,18 +197,18 @@ def objective(trial, cfg, device, get_train, val, stats, consts, base_val):
             elif np.isfinite(score):
                 sched.step(score)
 
-            print(f"epoch {epoch:3d}  train {tot_data / batches:.4f}  val {score:.4f}  "
+            print(f"epoch {epoch:3d}  train {tr['data']:.4f}  val {score:.4f}  "
                   f"val MAE P {v['mae_p_kw']:.3f} kW (slack {base_val['slack_mae_p_kw']:.3f})  "
                   f"Q {v['mae_q_kvar']:.3f} kvar (slack {base_val['slack_mae_q_kvar']:.3f})  "
                   f"V {v['mae_v_pct']:.3f} % (neighbour {base_val['neighbour_mae_v_pct']:.3f})  "
-                  f"{round(time.time() - t0)} s  total {total / batches:.4f}  "
-                  f"phys {lam * tot_phys / batches:.4f}  volt {lam_V * tot_volt / batches:.4f}  "
-                  f"first {cfg['first_stage_weight'] * tot_first / batches:.4f}  reg {tot_reg / batches:.4f}")
+                  f"{round(time.time() - t0)} s  total {tr['total']:.4f}  "
+                  f"phys {lam * tr['phys']:.2e}  volt {lam_V * tr['volt']:.2e}  "
+                  f"first {first_stage_weight * tr['first']:.4f}  reg {tr['reg']:.2e}")
 
-            if not np.isfinite(score) or not np.isfinite(total):
+            if not np.isfinite(score) or not np.isfinite(tr["total"]):
                 print("diverged (nan/inf), trial stopped")
                 raise optuna.TrialPruned()
-            if score < best:                     # early stopping, as in train.py
+            if score < best:                       # early stopping, as in train.py
                 best, wait, best_epoch = score, 0, epoch
                 trial.set_user_attr("best_epoch", best_epoch)
                 trial.set_user_attr("val", {k: v[k] for k in ("mae_p_kw", "mae_q_kvar", "mae_v_pct")})
@@ -295,29 +274,11 @@ def main():
     if os.environ.get("SLURM_JOB_ID") and device.type != "cuda":
         raise RuntimeError("cluster job without a usable GPU: check the PyTorch CUDA build")
 
-    have = {p.stem for p in PRO_DIR.glob("*.npz")}
-    splits = json.loads((PRO_DIR / "splits.json").read_text())["grids"]
-    train_grids, val_grids = ([g for g in splits[s] if g in have] for s in ("train", "val"))
-    if CFG["max_train_grids"] > 0:               # fewer training grids for faster tuning
-        train_grids = train_grids[:CFG["max_train_grids"]]
-    if CFG["single_grid"]:                       # one grid, split only by time
-        g = CFG["single_grid"]
-        if g not in have:
-            raise ValueError(f"grid {g!r} has no .npz file in {PRO_DIR}")
-        train_grids = val_grids = [g]
-    print(f"grids: {len(train_grids)} train, {len(val_grids)} validation (test set not used)")
-    for name, gs in (("train", train_grids), ("val", val_grids)):
-        if not gs:
-            raise ValueError(f"no {name} grids with .npz files in {PRO_DIR}; rerun pipeline steps 3 and 4")
-
-    gaps = GapConfig(**CFG["gaps"])
-    common = dict(use_slack=CFG["use_slack"], gaps=gaps, data_dir=PRO_DIR, seed=CFG["seed"])
-    Dataset = KronImputationDataset if CFG["graph"] == "kron" else ImputationDataset
-    steps_train = between(*CFG["train"])
+    grids = grid_splits(CFG, ("train", "val"))   # the test set is not used for tuning
+    print(f"grids: {len(grids['train'])} train, {len(grids['val'])} validation (test set not used)")
 
     # normalisation and physics constants do not depend on the window: compute them once
-    ref = Dataset(train_grids, steps=steps_train, window=CFG["eval_window"],
-                  stride=CFG["eval_window"], **common)
+    ref = make_dataset(CFG, grids["train"], "train", CFG["eval_window"])
     stats = fit_stats(ref)                       # from the training period only
     consts = build_constants(ref, device)
 
@@ -325,15 +286,13 @@ def main():
     def get_train(window, stride):
         """Training dataset for one (window, stride), built once and reused by later trials."""
         if (window, stride) not in cache:
-            ds = Dataset(train_grids, steps=steps_train, window=window, stride=stride,
-                         **common)
+            ds = make_dataset(CFG, grids["train"], "train", window, stride)
             ds.stats = stats
             cache[(window, stride)] = ds
         return cache[(window, stride)]
 
     # validation: the same windows and gaps for every trial
-    val = Dataset(val_grids, steps=between(*CFG["val"]), window=CFG["eval_window"],
-                  stride=CFG["eval_window"], stats=stats, fixed_gaps=True, **common)
+    val = make_dataset(CFG, grids["val"], "val", CFG["eval_window"], stats=stats, fixed_gaps=True)
     print(f"validation windows: {len(val)} (window {CFG['eval_window']})")
 
     base_val = evaluate_baselines(DataLoader(val, batch_size=8), stats, device)
