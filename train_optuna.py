@@ -54,7 +54,7 @@ from src.physics.physics_loss import combined_loss, build_constants
 
 CFG = dict(
     name="tune-gnn",
-    model="gnn",            # "gnn" (MP only), "gru" (GRU only), "grin_light", "grin", "gru-gnn"
+    model="gnn",            # "gnn" (MP only), "gru" (GRU only), "grin_lite", "grin", "gru-gnn"
     graph="physical",       # "physical" (all buses and cables) or "kron" (meters + substation only)
     k_neighbours=8,         # kron: electrically closest meters per meter
     kernel_size=2,          # GRIN: hops per time step in the GRU gates
@@ -105,7 +105,7 @@ RANGES = {
         L_batch_size=[4, 8, 16],
         L_l2_reg=[1e-7, 1e-4],
     ),
-    "grin_light": dict(               # GRIN with a standard GRU cell
+    "grin_lite": dict(               # GRIN with a standard GRU cell
         L_window=[96, 192, 288],
         L_hidden=[32, 64, 128],
         L_layers=[1, 2],              # hops in the spatial decoder (kron); physical: [1, 2, 3, 4]
@@ -127,9 +127,7 @@ RANGES = {
         L_l2_reg=[1e-7, 1e-4],
     ),
 }
-ALIASES = {"grin_lite": "grin_light", "grin-lite": "grin_light"}   # other spellings of the names
-GRIN_LIKE = ("grin", "grin_light")    # models with a first stage (first-stage loss)
-
+GRIN_LIKE = ("grin", "grin_lite")    # models with a first stage (first-stage loss)
 
 def parse_args(cfg):
     """Command-line options for every non-range setting in CFG, e.g. --model grin --n_trials 40.
@@ -212,7 +210,7 @@ def build_model(cfg, params, sizes, device):
         import src.model.GRU as m
         cls = getattr(m, "GRUImputer", None) or getattr(m, "GRU")   # whichever name the class has
         return cls(hidden=params["hidden"], layers=params["layers"], **sizes).to(device)
-    if cfg["model"] == "grin_light":             # GRIN with a standard GRU cell
+    if cfg["model"] == "grin_lite":             # GRIN with a standard GRU cell
         return GRINLite(hidden=params["hidden"], layers=params["layers"], **sizes).to(device)
     if cfg["model"] == "gru-gnn":                # GRU, then message passing
         return ImputationGNN(hidden=params["hidden"], layers=params["layers"], **sizes).to(device)
@@ -356,7 +354,6 @@ def main():
     signal.signal(signal.SIGTERM, lambda *_: sys.exit(1))
 
     CFG.update(parse_args(CFG))
-    CFG["model"] = ALIASES.get(CFG["model"], CFG["model"])
     if CFG["model"] not in RANGES:
         raise ValueError(f"unknown model {CFG['model']!r}: use one of {sorted(RANGES)}")
     CFG.update(COMMON_RANGES)

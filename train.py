@@ -24,7 +24,7 @@ and logs to Weights & Biases (see WANDB), per epoch:
     parts/...                  what the optimiser minimises, as weighted parts that add up
                                to parts/total: data (MAE), physics (lambda * residual),
                                voltage (lambda_V * residual, if penalty_V > 0),
-                               first stage (GRIN and GRIN-lite), regularisation (if l2_reg > 0)
+                               first stage (GRIN and GRINLite), regularisation (if l2_reg > 0)
     val/mae_p_kw, ...          validation MAE per quantity, in physical units
     train/mae_p_kw, ...        the same on the training batches (for train vs val per quantity)
     train/lr, train/lambda, train/lambda_V
@@ -38,7 +38,7 @@ validation and test, independent of the training window (0 = same as --window).
 Use the same value as in train_optuna.py, so the final run is scored like the tuning trials.
 
 Models: --model gnn (message passing only), gru (GRU only), gru-gnn (GRU, then message
-passing), grin_light (GRIN with a standard GRU cell) or grin (unidirectional GRIN).
+passing), grin_lite (GRIN with a standard GRU cell) or grin (unidirectional GRIN).
 
 Graphs: --graph physical (all buses and cables) or --graph kron (meters + substation,
 connected by electrical coupling; see src/data/dataset_kron_reduction.py).
@@ -68,7 +68,7 @@ from src.model.gnn_model import ImputationGNN
 from src.model.GRIN import ImputationGRIN
 from src.physics.physics_loss import combined_loss, build_constants
 
-GRIN_LIKE = ("grin", "grin_light")    # models with a first stage (first-stage loss)
+GRIN_LIKE = ("grin", "grin_lite")    # models with a first stage (first-stage loss)
 
 WANDB = dict(
     entity="CS-433",
@@ -99,10 +99,10 @@ CFG = dict(
     penalty=0.1,            # weight of the physics loss (lambda)
     penalty_V=0.0,          # weight of the voltage loss (lambda_V; 0 = off)
     penalty_warmup=3,       # epochs over which lambda and lambda_V rise from 0
-    model="gnn",            # "gnn" (MP only), "gru" (GRU only), "grin_light", "grin", "gru-gnn" (GRU + MP)
+    model="gnn",            # "gnn" (MP only), "gru" (GRU only), "grin_lite", "grin", "gru-gnn" (GRU + MP)
     kernel_size=2,          # GRIN: hops per time step in the GRU gates
     decoder_order=1,        # GRIN: hops in the spatial decoder
-    first_stage_weight=1.0, # GRIN and GRIN-lite: weight of the loss on the first-stage predictions
+    first_stage_weight=1.0, # GRIN and GRINLite: weight of the loss on the first-stage predictions
     graph="physical",       # "physical" (all buses and cables) or "kron" (meters + substation only)
     k_neighbours=8,         # kron: electrically closest meters per meter
     l2_reg=0.0,             # weight of the L2 penalty on the model weights (0 = off, as in GRIN)
@@ -241,7 +241,6 @@ def main():
 
     new, wandb_mode = parse_args(CFG)
     CFG.update(new)
-    CFG["model"] = {"grin_lite": "grin_light", "grin-lite": "grin_light"}.get(CFG["model"], CFG["model"])
     if wandb_mode:
         os.environ["WANDB_MODE"] = wandb_mode
     print("settings:", json.dumps(CFG, indent=2))
@@ -324,12 +323,12 @@ def main():
             model = GNN(hidden=CFG["hidden"], layers=CFG["layers"], **sizes).to(device)
         elif CFG["model"] == "gru":                # GRU only, no message passing (purely temporal)
             model = GRU(hidden=CFG["hidden"], layers=CFG["layers"], **sizes).to(device)
-        elif CFG["model"] == "grin_light":         # GRIN with a standard GRU cell
+        elif CFG["model"] == "grin_lite":         # GRIN with a standard GRU cell
             model = GRINLite(hidden=CFG["hidden"], layers=CFG["layers"], **sizes).to(device)
         elif CFG["model"] == "gru-gnn":            # GRU, then message passing
             model = ImputationGNN(hidden=CFG["hidden"], layers=CFG["layers"], **sizes).to(device)
         else:
-            raise ValueError(f"unknown model {CFG['model']!r}: use 'gnn', 'gru', 'grin_light', 'grin' or 'gru-gnn'")
+            raise ValueError(f"unknown model {CFG['model']!r}: use 'gnn', 'gru', 'grin_lite', 'grin' or 'gru-gnn'")
         print(f"model: {sum(p.numel() for p in model.parameters()):,} parameters")
 
         opt = torch.optim.Adam(model.parameters(), lr=CFG["lr"])
@@ -350,7 +349,7 @@ def main():
             n_tr = torch.zeros(3, device=device)
             for d in loaders["train"]:
                 d = d.to(device)
-                if CFG["model"] in GRIN_LIKE:      # GRIN and GRIN-lite: first-stage loss too
+                if CFG["model"] in GRIN_LIKE:      # GRIN and GRINLite: first-stage loss too
                     pred, first = model(d, return_all=True)
                     loss, data, phys, volt = combined_loss(pred, d, consts, y_scale, y_shift, lam, lam_V)
                     first_loss = masked_mae(first, d.y, d.target_mask)   # first stage, as in GRIN
