@@ -77,7 +77,7 @@ CFG = dict(
     lr_schedule="cosine",
     lr_min=1e-4,            # cosine: final learning rate
     workers=8,              # CPU processes preparing batches (0 on a laptop)
-    epochs=15,              # per trial (also the length of the cosine schedule)
+    epochs=30,              # per trial (also the length of the cosine schedule)
     patience=10,             # early stopping within a trial
     penalty_warmup=3,       # epochs over which lambda and lambda_V rise from 0
     # --- grids and periods ---
@@ -89,7 +89,7 @@ CFG = dict(
     gaps=asdict(GapConfig()),
     seed=SEED,
     # --- Optuna ---
-    n_trials=30,            # number of trials (in this job)
+    n_trials=15,            # number of trials (in this job)
     study_name="no_name",  # same name + same storage = resume / extend the study
     storage="sqlite:///optuna.db",
 )
