@@ -97,7 +97,7 @@ CFG = dict(
     gaps=asdict(GapConfig()),
     seed=SEED,
     penalty=0.1,            # weight of the physics loss (lambda)
-    penalty_V=0.0,          # weight of the voltage loss (lambda_V; 0 = off)
+    penalty_V=0.1,          # weight of the voltage loss (lambda_V; 0 = off)
     penalty_warmup=3,       # epochs over which lambda and lambda_V rise from 0
     model="gnn",            # "gnn" (MP only), "gru" (GRU only), "grin_lite", "grin", "gru-gnn" (GRU + MP)
     kernel_size=2,          # GRIN: hops per time step in the GRU gates
@@ -105,9 +105,10 @@ CFG = dict(
     first_stage_weight=1.0, # GRIN and GRINLite: weight of the loss on the first-stage predictions
     graph="physical",       # "physical" (all buses and cables) or "kron" (meters + substation only)
     k_neighbours=8,         # kron: electrically closest meters per meter
-    l2_reg=0.0,             # weight of the L2 penalty on the model weights (0 = off, as in GRIN)
+    l2_reg=1e-3,             # weight of the L2 penalty on the model weights (0 = off, as in GRIN)
     max_train_grids=0,      # use only the first n training grids (0 = all); for learning curves
     single_grid="",         # specify one grid topology for train, test, val
+    gnn_slack="every",
 )
 
 
@@ -320,11 +321,11 @@ def main():
             model = ImputationGRIN(hidden=CFG["hidden"], layers=CFG["layers"], kernel_size=CFG["kernel_size"], 
                                    decoder_order=CFG["decoder_order"], **sizes).to(device)
         elif CFG["model"] == "gnn":                # message passing only (purely spatial)
-            model = GNN(hidden=CFG["hidden"], layers=CFG["layers"], **sizes).to(device)
+            model = GNN(hidden=CFG["hidden"], layers=CFG["layers"], slack=CFG["gnn_slack"], **sizes).to(device)
         elif CFG["model"] == "gru":                # GRU only, no message passing (purely temporal)
             model = GRU(hidden=CFG["hidden"], layers=CFG["layers"], **sizes).to(device)
         elif CFG["model"] == "grin_lite":         # GRIN with a standard GRU cell
-            model = GRINLite(hidden=CFG["hidden"], layers=CFG["layers"], **sizes).to(device)
+            model = GRINLite(hidden=CFG["hidden"], layers=CFG["layers"], slack=CFG["gnn_slack"], **sizes).to(device)
         elif CFG["model"] == "gru-gnn":            # GRU, then message passing
             model = ImputationGNN(hidden=CFG["hidden"], layers=CFG["layers"], **sizes).to(device)
         else:

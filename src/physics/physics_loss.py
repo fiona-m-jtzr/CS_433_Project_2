@@ -3,6 +3,8 @@ import torch
 import torch.nn.functional as F
 import networkx as nx
 
+from src.data.dataset import masked_mae
+
 METER_EDGE = 6 
 
 
@@ -92,9 +94,8 @@ def voltage_drop_residual(P_load, Q_load, V_load, D, R, X, V, V_slack=1.0):
 
 
 
-def voltage_loss(P_load, Q_load, V_load, D, R, X, V, V_slack=1.0, V_scale=1.0):
-    """Compute the physics voltage drop loss: mean squared voltage drop residual over all loads and time steps.
-
+def voltage_loss(P_load, Q_load, V_load, D, R, X, V, V_slack=1.0, V_scale=1.0, hidden=None):
+    """Compute the physics voltage drop loss.
     Args:
         P_load: torch tensor of shape=(T, K), active power of each load in kW
         Q_load: torch tensor of shape=(T, K), reactive power of each load in kvar
@@ -102,20 +103,19 @@ def voltage_loss(P_load, Q_load, V_load, D, R, X, V, V_slack=1.0, V_scale=1.0):
         D, R, X, V: grid constants from build_grid_matrices
         V_slack: torch tensor of shape=(T, 1) or scalar, voltage at the slack in p.u.
         V_scale: scalar, std of V in the trainig data in p.u, makes the loss unitless
+        hidden: mask, compute loss only for predicted values
     
     Returns: 
-        L_voltage: scalar torch tensor denoting the physics voltage drop loss, L_voltage = 1/(T K) sum_t sum_k [ (r^V_tk / V_scale)^2 ]
+        L_voltage: scalar torch tensor denoting the physics voltage drop loss, 
+        L_voltage = mean over hidden (t, k) of (r^V_tk / V_scale)^2 (all entries if hidden is None)
     """
     r_V = voltage_drop_residual(P_load, Q_load, V_load, D, R, X, V, V_slack)
-    L_voltage = ((r_V / V_scale)**2).mean()
-
-    return L_voltage
-
-
-import torch
-from src.data.dataset import masked_mae
-# from your file: build_grid_matrices, power_balance_residual
-
+    z = (r_V / V_scale) ** 2
+    if hidden is None:
+        return z.mean()
+    if not hidden.any():
+        return z.sum() * 0.0                     # keeps the graph, no gradient
+    return z[hidden].mean()
 
 def physics_loss(P_load, Q_load, V_load, P_slack, Q_slack, D, R, X, V, Q_cable,
                  n_hidden=None, p_scale=1.0, q_scale=1.0):
@@ -219,7 +219,7 @@ def combined_loss(pred, d, consts, y_scale, y_shift, penalty, penalty_V):
                                    c["D"], c["R"], c["X"], c["V"], c["Qc"],
                                    n_hidden, y_scale[0], y_scale[1])
         volt = volt + voltage_loss(P_full, Q_full, V_full, c["D"], c["R"], c["X"], c["V"],
-                                    V_scale=y_scale[2])
+                                   V_scale=y_scale[2], hidden=hid)
         
     phys = phys / B
     volt = volt / B

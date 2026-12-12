@@ -70,6 +70,7 @@ CFG = dict(
     workers=8,              # CPU processes preparing batches (0 on a laptop)
     max_train_grids=0,     # training grids used for tuning (0 = all); fewer = faster
     single_grid="",         # one grid for train, val and test (temporal split only); "" = off
+    gnn_slack="every",
     train=("2023-01-01", "2024-01-01"),
     val=("2024-01-01", "2024-07-01"),
     test=("2024-07-01", "2025-01-01"),   # not used for tuning, only passed on to train.py
@@ -205,13 +206,13 @@ def build_model(cfg, params, sizes, device):
                               kernel_size=cfg["kernel_size"], decoder_order=cfg["decoder_order"],
                               **sizes).to(device)
     if cfg["model"] == "gnn":                    # message passing only
-        return GNN(hidden=params["hidden"], layers=params["layers"], **sizes).to(device)
+        return GNN(hidden=params["hidden"], layers=params["layers"], slack=cfg["gnn_slack"], **sizes).to(device)
     if cfg["model"] == "gru":                    # GRU only, no message passing
         import src.model.GRU as m
         cls = getattr(m, "GRUImputer", None) or getattr(m, "GRU")   # whichever name the class has
         return cls(hidden=params["hidden"], layers=params["layers"], **sizes).to(device)
     if cfg["model"] == "grin_lite":             # GRIN with a standard GRU cell
-        return GRINLite(hidden=params["hidden"], layers=params["layers"], **sizes).to(device)
+        return GRINLite(hidden=params["hidden"], layers=params["layers"], slack=cfg["gnn_slack"], **sizes).to(device)
     if cfg["model"] == "gru-gnn":                # GRU, then message passing
         return ImputationGNN(hidden=params["hidden"], layers=params["layers"], **sizes).to(device)
     raise ValueError(f"unknown model {cfg['model']!r}: use one of {sorted(RANGES)}")
@@ -337,8 +338,8 @@ def objective(trial, cfg, device, get_train, val, stats, consts):
 def train_command(best_cfg):
     """train.py options that reproduce the best trial, on all training grids."""
     keys = ["model", "graph", "k_neighbours", "kernel_size", "decoder_order", "first_stage_weight",
-            "window", "stride", "eval_window", "hidden", "layers", "lr", "lr_schedule", "lr_min", "grad_clip",
-            "batch_size", "penalty", "penalty_V", "penalty_warmup", "l2_reg"]
+        "gnn_slack", "window", "stride", "eval_window", "hidden", "layers", "lr", "lr_schedule",
+        "lr_min", "grad_clip", "batch_size", "penalty", "penalty_V", "penalty_warmup", "l2_reg"]
     model = {"gru-gnn": "gru-gnn"}.get(best_cfg["model"], best_cfg["model"])
     opts = [f"--{k} {model if k == 'model' else best_cfg[k]}" for k in keys]
     if best_cfg.get("single_grid"):
@@ -358,7 +359,11 @@ def main():
         raise ValueError(f"unknown model {CFG['model']!r}: use one of {sorted(RANGES)}")
     CFG.update(COMMON_RANGES)
     CFG.update(RANGES[CFG["model"]])             # the search ranges of this model
-    print("settings:", json.dumps(CFG, indent=2))
+    # the physical graph needs more hops to reach other meters than the Kron graph
+    PHYSICAL_LAYERS = {"gnn": [3, 4, 6, 8], "grin_lite": [1, 2, 3, 4]}
+    if CFG["graph"] == "physical" and CFG["model"] in PHYSICAL_LAYERS:
+        CFG["L_layers"] = PHYSICAL_LAYERS[CFG["model"]]
+    print("settings:", json.dumps(CFG, indent=2))            # the search ranges of this model
     np.random.seed(CFG["seed"])
 
     device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
