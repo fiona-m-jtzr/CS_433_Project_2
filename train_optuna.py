@@ -72,7 +72,7 @@ CFG = dict(
     # --- data ---
     data_loss="mae",        # data loss on hidden values: "mae" (median) or "mse" (mean)
     use_slack=True,         # substation P, Q as input
-    eval_window=288,        # validation windows (3 days), the same for every trial
+    eval_window=96,        # validation windows (1 day), the same for every trial
     # --- training ---
     lr_schedule="cosine",
     lr_min=1e-4,            # cosine: final learning rate
@@ -111,14 +111,14 @@ RANGES = {
         L_l2_reg=[1e-6, 1e-3],        # higher: this model overfits quickly
     ),
     "gru": dict(                      # GRU only: the window is its only context
-        L_window=[96, 192, 288, 672], # 1, 2, 3 or 7 days
+        L_window=[96], # 1, 2, 3 or 7 days
         L_hidden=[32, 64, 128],
         L_layers=[1, 2, 3],           # stacked GRU layers
         L_batch_size=[4, 8, 16],
         L_l2_reg=[1e-7, 1e-4],
     ),
     "stgnn": dict(                    # STGNN-DAE (Kuppannagari et al. 2021), causal
-        L_window=[96, 192, 288],
+        L_window=[96],
         L_hidden=[32, 64, 128],
         L_layers=[1, 2, 3],           # ST blocks
         L_kernel_size=[2, 3, 5, 7],   # causal temporal convolution
@@ -126,7 +126,7 @@ RANGES = {
         L_l2_reg=[1e-7, 1e-4],
     ),
     "grin_lite": dict(               # GRIN with a standard GRU cell
-        L_window=[96, 192, 288],
+        L_window=[96],
         L_hidden=[32, 64, 128],
         L_layers=[1, 2],              # hops in the spatial decoder (kron); physical: [1, 2, 3, 4]
         L_batch_size=[4, 8, 16],

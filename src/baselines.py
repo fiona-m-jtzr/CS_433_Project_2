@@ -2,7 +2,7 @@
 """
 Baselines for the imputation of hidden meter values, without any learning.
 
-    window       calculates the mean value over visible values in the timeseries for P, Q and V
+    window     calculates the mean value over visible values in the timeseries for P, Q and V
 
     profile    typical behaviour: the mean P, Q, V of all TRAINING meters at the same
                time slot of the week (stats["profile"] from fit_stats)
@@ -12,6 +12,7 @@ Baselines for the imputation of hidden meter values, without any learning.
                line losses are neglected (a few %). V: profile.
     neighbour  the grid: V of the visible meters, spread over the graph to the hidden
                ones (feature propagation: repeated mean over neighbours). P, Q: profile.
+               Algorithm from (Rossi et al., 2022)
 
 Taking P, Q from "slack" and V from "neighbour" gives the best of the three per quantity.
 
