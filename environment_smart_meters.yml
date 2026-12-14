@@ -18,3 +18,4 @@ dependencies:
       - torch
       - torch_geometric
       - wandb
+      - optuna

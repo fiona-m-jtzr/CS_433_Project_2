@@ -7,6 +7,6 @@ METER_DIR     = Path(os.environ.get("METER_DIR", ROOT / "data" / "raw" / "smart_
 GRID_JSON_DIR = Path(os.environ.get("GRID_JSON_DIR", ROOT / "data" / "raw" / "grids"))       
 SIM_DIR       = Path(os.environ.get("SIM_DIR", ROOT / "data"  / "simulation"))     
 PRO_DIR       = Path(os.environ.get("PRO_DIR", ROOT / "data"  / "processed"))      
-RUNS_DIR      = Path(os.environ.get("RUNS_DIR", ROOT / "data"  / "runs"))
+RUNS_DIR      = Path(os.environ.get("RUNS_DIR", ROOT / "runs"))
 
 SEED = 4

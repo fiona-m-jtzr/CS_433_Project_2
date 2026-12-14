@@ -19,6 +19,7 @@ source $HOME/venvs/smart_meters/bin/activate
 # --- where the data and the results live (read by config.py) ---
 export PRO_DIR=/scratch/$USER/data/processed
 export RUNS_DIR=/scratch/$USER/runs
+export PYTHONUNBUFFERED=1
 
 nvidia-smi
 python train.py "$@"
