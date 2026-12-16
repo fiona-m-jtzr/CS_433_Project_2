@@ -1,3 +1,15 @@
+"""
+Statistics of the data splits and of the three investigated grids.
+
+    1. per split (train, val, test): max number of loads in a grid, and mean / std of the
+       observed P and Q, over the split's grids and time period (as in train.py)
+    2. per investigated grid: number of buses, meters and lines, total line length and
+       share of missing smart meter values
+
+The data is read from PRO_DIR and SIM_DIR (config.py): data/processed and
+data/simulation, or $PRO_DIR and $SIM_DIR on the cluster.
+"""
+
 import json
 import sys
 from pathlib import Path
@@ -19,6 +31,16 @@ GRIDS = ["Midlands-Periurban__5749-3_0_10_grid",
 
 
 def split_stats(grids, start, end):
+    """Statistics of one split, over the observed values of its grids in [start, end).
+
+    Args:
+        grids: list of grid names in the split
+        start, end: strings, first and last (excluded) day of the period, UTC
+
+    Returns:
+        dict with the max number of loads in a grid, and mean / std of P in kW and
+        Q in kvar (only the max number of loads if there is no data in the period)
+    """
     P, Q, K = [], [], []
     for g in grids:
         d = np.load(PRO_DIR / f'{g}.npz', allow_pickle=True)
@@ -40,15 +62,17 @@ def split_stats(grids, start, end):
 
 
 
+# 1. statistics per split
 table = pd.DataFrame({s: split_stats(SPLITS[s], *PERIODS[s]) for s in PERIODS}).T
 print(table.round(2))
 
 
+# 2. overview of the investigated grids
 for name in GRIDS:
     g = np.load(PRO_DIR / f"{name}.npz", allow_pickle=True)
     lines = pd.read_csv(SIM_DIR / name / "line.csv")
     print(name,
-          "nodes", int(g["x_static"][:, 0].sum()), 
+          "nodes", int(g["x_static"][:, 0].sum()),
           "meters", len(g["load_nodes"]),
           "lines", len(lines),
           "length", round(lines.length_km.sum(), 2),
