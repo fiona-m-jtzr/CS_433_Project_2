@@ -70,9 +70,10 @@ CFG = dict(
     graph_conv="gcn",       # STGNN: graph step "gcn" (normalised average) or "sum" (GraphConv)
     first_stage_weight=1.0, # GRIN_lite: weight of the loss on the first-stage predictions
     # --- data ---
+    physics=True,           # False: no physics losses (penalty = penalty_V = 0, not tuned)
     data_loss="mae",        # data loss on hidden values: "mae" (median) or "mse" (mean)
     use_slack=True,         # substation P, Q as input
-    eval_window=288,        # validation windows (3 days), the same for every trial
+    eval_window=96,        # validation windows (1 day), the same for every trial
     # --- training ---
     lr_schedule="cosine",
     lr_min=1e-4,            # cosine: final learning rate
@@ -111,14 +112,14 @@ RANGES = {
         L_l2_reg=[1e-6, 1e-3],        # higher: this model overfits quickly
     ),
     "gru": dict(                      # GRU only: the window is its only context
-        L_window=[96, 192, 288, 672], # 1, 2, 3 or 7 days
+        L_window=[96], # 1, 2, 3 or 7 days
         L_hidden=[32, 64, 128],
         L_layers=[1, 2, 3],           # stacked GRU layers
         L_batch_size=[4, 8, 16],
         L_l2_reg=[1e-7, 1e-4],
     ),
     "stgnn": dict(                    # STGNN-DAE (Kuppannagari et al. 2021), causal
-        L_window=[96, 192, 288],
+        L_window=[96],
         L_hidden=[32, 64, 128],
         L_layers=[1, 2, 3],           # ST blocks
         L_kernel_size=[2, 3, 5, 7],   # causal temporal convolution
@@ -126,7 +127,7 @@ RANGES = {
         L_l2_reg=[1e-7, 1e-4],
     ),
     "grin_lite": dict(               # GRIN with a standard GRU cell
-        L_window=[96, 192, 288],
+        L_window=[96],
         L_hidden=[32, 64, 128],
         L_layers=[1, 2],              # hops in the spatial decoder (kron); physical: [1, 2, 3, 4]
         L_batch_size=[4, 8, 16],
@@ -140,14 +141,17 @@ def objective(trial, cfg, device, get_train, val, stats, consts, base_val):
     params = {
         "lr": trial.suggest_float("lr", *cfg["L_lr"], log=True),
         "grad_clip": trial.suggest_float("grad_clip", *cfg["L_grad_clip"], log=True),
-        "penalty": trial.suggest_float("penalty", *cfg["L_penalty"], log=True),
-        "penalty_V": trial.suggest_float("penalty_V", *cfg["L_penalty_V"], log=True),
         "l2_reg": trial.suggest_float("l2_reg", *cfg["L_l2_reg"], log=True),
         "hidden": trial.suggest_categorical("hidden", cfg["L_hidden"]),
         "layers": trial.suggest_categorical("layers", cfg["L_layers"]),
         "batch_size": trial.suggest_categorical("batch_size", cfg["L_batch_size"]),
         "window": trial.suggest_categorical("window", cfg["L_window"]),
     }
+    if cfg["physics"]:                               # weights of the physics losses
+        params["penalty"] = trial.suggest_float("penalty", *cfg["L_penalty"], log=True)
+        params["penalty_V"] = trial.suggest_float("penalty_V", *cfg["L_penalty_V"], log=True)
+    else:                                            # data loss only
+        params["penalty"] = params["penalty_V"] = 0.0
     if "L_kernel_size" in cfg:                       # models with a temporal convolution (stgnn)
         params["kernel_size"] = trial.suggest_categorical("kernel_size", cfg["L_kernel_size"])
     params["stride"] = params["window"]                          # no overlap
@@ -327,6 +331,8 @@ def main():
     # Mayeul 10/12/2026: save the best hyperparameters, with all other settings
     best_cfg = {k: v for k, v in CFG.items() if not k.startswith("L_")}
     best_cfg.update(study.best_params)
+    if not CFG["physics"]:                       # not tuned: write the zeros into the command
+        best_cfg.update(penalty=0.0, penalty_V=0.0)
     best_cfg["stride"] = best_cfg["window"]                  # no overlap
     (run / "best_config.json").write_text(json.dumps(best_cfg, indent=2))
     cmd = train_command(best_cfg)

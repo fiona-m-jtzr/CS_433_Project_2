@@ -39,13 +39,18 @@ def plot_curves(history, path, title, baselines=None):
     a.plot(ep, h["lr"], "o-")
     a.set(title="Learning rate", xlabel="epoch", ylabel="lr", yscale="log")
 
-    for a, key, unit in ((ax[1, 0], "p_kw", "kW"), (ax[1, 1], "q_kvar", "kvar"),
-                         (ax[1, 2], "v_pct", "% of nominal")):
+    # baselines per quantity: substation split and the meter's own window for P and Q,
+    # the neighbours for V
+    styles = {"slack": "--", "window": ":", "neighbour": "--"}
+    for a, key, unit, bases in ((ax[1, 0], "p_kw", "kW", ("slack", "window")),
+                                (ax[1, 1], "q_kvar", "kvar", ("slack", "window")),
+                                (ax[1, 2], "v_pct", "% of nominal", ("neighbour",))):
         a.plot(ep, h[f"train_mae_{key}"], "o-", label="training")
         a.plot(ep, h[f"val_mae_{key}"], "o-", label="validation")
-        for name, ls in zip(BASELINES, ("--", ":", "-.", (0, (5, 1)))):
-            if baselines and f"{name}_mae_{key}" in baselines:
-                a.axhline(baselines[f"{name}_mae_{key}"], color="grey", ls=ls, label=f"{name} (validation)")
+        for base in bases:
+            if baselines and f"{base}_mae_{key}" in baselines:
+                a.axhline(baselines[f"{base}_mae_{key}"], color="grey", ls=styles[base],
+                          label=f"{base} baseline (validation)")
         a.set(title=f"MAE {key.split('_')[0].upper()}", xlabel="epoch", ylabel=unit)
         a.legend(fontsize=7)
 
