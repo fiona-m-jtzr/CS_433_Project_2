@@ -14,6 +14,8 @@ from remotezip import RemoteZip
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))  
 from config import METER_DIR, SEED
 
+from src.data.pipeline_utils import read_csv
+
 URL = "https://zenodo.org/records/21398769/files/dataset.zip?download=1"
 OUT = METER_DIR
 OUT.mkdir(parents=True, exist_ok=True)    # also creates data/raw/
@@ -23,18 +25,6 @@ EXCLUDE_INJECTING = True
 INJECTION_TOL_KWH = 0.0   # e.g. 1.0 to tolerate tiny metering artefacts
 
 
-def read_csv(z, name, **kw):
-    """Read a semicolon-separated CSV straight out of the remote zip."""
-    with z.open(name) as f:
-        df = pd.read_csv(f, sep=";", **kw)
-    # Normalise headers: "0_meter_id" / "kWh to grid" -> "meter_id" / "kwh_to_grid"
-    df.columns = (
-        df.columns.str.strip()
-        .str.replace(r"^\d_", "", regex=True)
-        .str.replace(" ", "_")
-        .str.lower()
-    )
-    return df
 
 
 with RemoteZip(URL) as z:

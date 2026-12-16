@@ -135,7 +135,7 @@ python 02_download_smart_meters.py
 ```
 
 
-To improve next step, we setup the cluster. 
+To accelerate the next step, we setup folder on the cluster. 
 The data folder should be defined as a scratch folder (see below). This avoids saturating session memory.
 
 
@@ -211,7 +211,7 @@ scp -r <user>@<cluster>.epfl.ch:<path_to_images> ~/Download
 
 ## Librairies
 
-In our project, we used the following libraries:
+In our project, we used the libraries below. The versions are specified in the .yml files.
 
 - numpy: array manipulation
 - pandas: DataFrame manipulation
@@ -222,7 +222,7 @@ In our project, we used the following libraries:
 - requests: interact with web APIs
 - numba: JIT compilation to accelerate computations
 - matplotlib: displays
-- pandapower==3.5.6: power flow generation
+- pandapower: power flow generation
 - torch: Deep Learning models
 - torch_geometric: Graph Neural Network
 - wandb: weights and biases display
