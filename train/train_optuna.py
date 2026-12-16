@@ -45,8 +45,6 @@ import optuna
 import torch
 from torch_geometric.loader import DataLoader
 
-from config import RUNS_DIR, SEED
-
 from src.data.dataset import GapConfig, fit_stats
 from src.data.setup import grid_splits, make_dataset
 
@@ -58,6 +56,14 @@ from src.baselines import evaluate_baselines
 from src.command_interface import parse_args
 from src.model.build import build_model
 from src.training import train_epoch
+
+import sys
+from pathlib import Path
+
+ROOT_DIR = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(ROOT_DIR))
+
+from config import *
 
 CFG = dict(
     # --- run and model ---
