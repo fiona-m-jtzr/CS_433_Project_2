@@ -1,24 +1,27 @@
+import sys
 from pathlib import Path
-import matplotlib.pyplot as plt 
+import matplotlib.pyplot as plt
 import numpy as np
 import networkx as nx
 
-DATA_DIR = Path(__file__).resolve().parents[1] / "data" / "processed"
-YEAR_DIR = Path(__file__).resolve().parents[1] / "data" / "year_profiles"
-FIG_DIR = Path(__file__).resolve().parent / "figures"   
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from config import PRO_DIR
+
+FIG_DIR = Path(__file__).resolve().parent / "figures"
 FIG_DIR.mkdir(exist_ok=True)       
 
-def load_data(data_dir = DATA_DIR):
-    grids = [np.load(f) for f in sorted(data_dir.glob("*.npz"))]
+
+GRIDS = ["Midlands-Periurban__5749-3_0_10_grid",
+         "Midlands-Urban__4082-7_0_5_grid",
+         "Alps-Urban__1509-4_0_3_grid"]
+
+
+def load_data(data_dir = PRO_DIR, names=None):
+    files = [data_dir / f"{n}.npz" for n in names] if names else sorted(data_dir.glob("*npz"))
+    grids = [np.load(f) for f in files]
     print(f'{len(grids)} grids found in {data_dir}')
 
     return grids, [g["y"][...,0] for g in grids]
-
-
-def load_year(data_dir = YEAR_DIR):
-    files = sorted(data_dir.glob("*npz"))
-    print(f'{len(files)} grids found in {data_dir}')
-    return [np.load(f)["P"] for f in files]
 
 
 def corr(a, b):
@@ -45,22 +48,28 @@ def corr_neighbour(P, rng, n_pairs = 2000):
     plt.savefig(FIG_DIR / "corr_neighbour.png", dpi=150, bbox_inches="tight")
         
 
-def load_curves(p, days = 2):
+def load_curves(p, name=""):
     order = np.argsort(p.mean(axis=0))
     K = p.shape[1]
-    steps = days * 96
-    hours = np.arange(steps) / 4
+    houses = order[[K // 4, K // 2, 3*K // 4]] # 25th, 50th, 75th percentile
 
-    plt.figure(figsize=(10,4))
-    for k in order[[K // 4, K // 2, 3*K //4]]:
-        plt.plot(hours, p[:steps, k], lw=1, label=f'house {k}')
+    fig, top = plt.subplots(figsize=(10, 3.5))
 
-    plt.xlabel("hour")
-    plt.ylabel("P [kW]")
-    plt.title(f'Load curves of three houses')
-    plt.legend()
-    plt.savefig(FIG_DIR / "load_curves.png", dpi=150, bbox_inches="tight")
+    daily = p[: p.shape[0] // 96 * 96].reshape(-1, 96, K).mean(axis=1) 
+    for k in houses:
+        top.plot(daily[:, k], lw=0.8, label=f"house {k}")
+    top.plot(daily.mean(axis=1), color="k", lw=1.5, label="mean of all houses")
+    for d in (365, 547):                                
+        top.axvline(d, color="grey", ls="--")
+    top.set_xlabel("day since 1 Jan 2023   (train | val | test)")
+    top.set_ylabel("daily mean P [kW]")
+    top.set_title(f"{name}: smart meter time series")
+    top.legend(fontsize=8)
 
+    fig.tight_layout()
+    fig.savefig(FIG_DIR / f"load_curves_{name}.png", dpi=150, bbox_inches="tight")
+
+    
 def load_difference(P):
     mean_P = np.concatenate([p.mean(axis=0) for p in P])
 
@@ -72,7 +81,7 @@ def load_difference(P):
     plt.savefig(FIG_DIR / "load_difference.png", dpi=150, bbox_inches="tight")
 
 
-def load_profile(P):
+def load_profile(P, name=""):
     profiles = []
     for p in P:
         T = p.shape[0] // 96 * 96                 
@@ -83,15 +92,15 @@ def load_profile(P):
     hours = np.arange(96)/4
     plt.figure(figsize=(8,4))
     plt.plot(hours, profiles, color="grey", alpha=0.03)
-    plt.plot(hours, np.median(profiles, axis=1), color="k", lw=2, label="meadian house")
+    plt.plot(hours, np.median(profiles, axis=1), color="k", lw=2, label="median house")
     plt.xlabel("hour")
     plt.ylabel("P / mean P of the house")
-    plt.title("Daily load profile")
+    plt.title(f"{name}: daily load profile")
     plt.legend()
-    plt.savefig(FIG_DIR / "load_profile.png", dpi=150, bbox_inches="tight")
+    plt.savefig(FIG_DIR / f"load_profile_{name}.png", dpi=150, bbox_inches="tight")
 
 
-def grid_graph(g):
+def grid_graph(g, mean_p, name=""):
     G = nx.Graph()
     G.add_edges_from(g["edge_index"].T.tolist())
     pos = nx.kamada_kawai_layout(G)
@@ -102,28 +111,21 @@ def grid_graph(g):
     plt.figure(figsize=(8,7))
     nx.draw_networkx_edges(G, pos, alpha=0.4)
     nx.draw_networkx_nodes(G, pos, nodelist=buses, node_size=10, node_color="lightgrey")
-    nodes = nx.draw_networkx_nodes(G, pos, nodelist=houses, node_size=40, node_color=g["y"][..., 0].mean(axis=0), cmap="viridis")
+    nodes = nx.draw_networkx_nodes(G, pos, nodelist=houses, node_size=40, node_color=mean_p, cmap="viridis")
     nx.draw_networkx_nodes(G, pos, nodelist=[int(g["slack_node"])], node_size=300, node_shape="*", node_color="red")
 
     plt.colorbar(nodes, label="mean P [kW]")
-    plt.title("Grid: houses coloured by mean P, substation = red star")
+    plt.title(f'{name}: houses coloured by mean P, substation = red star')
     plt.axis("off")
-    plt.savefig(FIG_DIR / "grid_graph.png", dpi=150, bbox_inches="tight")
+    plt.savefig(FIG_DIR / f'grid_graph_{name}.png', dpi=150, bbox_inches="tight")
 
 
 
 if __name__ == "__main__":
-    #grids, P = load_data()
-    grids, _ = load_data() 
-    P = load_year()             
-    rng = np.random.default_rng(0)
-
-       
-    corr_neighbour(P, rng)
-    load_curves(P[0])
-    load_difference(P)
-    load_profile(P)
-    grid_graph(grids[0])
-    
-    #plt.show()
+    grids, P = load_data(names=GRIDS)
+    for g, p, name in zip(grids, P, GRIDS):
+        short = name.replace("_grid", "")
+        grid_graph(g, p.mean(axis=0), short)
+        load_curves(p, name=short)
+        load_profile([p], name=short)
 
