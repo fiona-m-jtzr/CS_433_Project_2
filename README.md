@@ -9,10 +9,10 @@ series are placed on synthetic Swiss LV grids, and a time-series power flow prov
 and the substation measurement.
 
 The models in `src/model/` leverage spatial (grid topology) and temporal correlations:
-- **GNN**: message passing over the grid graph, at every time step independently,
-- **GRINLite**: a lighter version of the Graph Recurrent Imputation Network (GRIN),
-- **STGNN**: Spatio-Temporal Graph Neural Network (temporal convolutions + graph convolutions),
-- **GRU**: Gated Recurrent Unit, a purely temporal reference without the graph.
+- **GNN** [1]: message passing over the grid graph, at every time step independently,
+- **GRINLite** [2]: a lighter version of the Graph Recurrent Imputation Network (GRIN),
+- **STGNN** [3]: Spatio-Temporal Graph Neural Network (temporal convolutions + graph convolutions),
+- **GRU** [4]: Gated Recurrent Unit, a purely temporal reference without the graph.
 
 The graph is either the physical grid (all buses and cables) or its Kron reduction (meters and
 substation only). Optionally, physics-informed losses are added: power balance at the substation
@@ -72,7 +72,7 @@ of the values hidden:
 ├── data/                                   (created by the pipeline, not in the repo)
 │   ├── raw/                                Downloaded grids and smart meters
 │   ├── simulation/                         Output of step 3 (power flow)
-│   └── processed/                          one .npz per grid + splits.json (training data) from step 3
+│   └── processed/                          one .npz per grid from step 4 + splits.json (training data) from step 3
 │
 ├── runs/                                   Optuna and final trained models
 │
@@ -120,8 +120,6 @@ of the values hidden:
 ├── train_optuna.slurm                      train_optuna.py as a SLURM job (Kuma)
 ├── results_overview.py                     Test MAE of all runs per grid and gap setting
 ├── results_distribution.py                 Bxplots: best configuration per model vs best baseline
-├── best_table.py                           LaTeX table: best model vs best baseline
-├── hyperparameter_table.py                 LaTeX table: tuned hyperparameters
 ├── notebook_results.ipynb                  Displays the images
 │
 ├── environment_grids.yml
@@ -195,8 +193,6 @@ evaluated on the same hidden values; `--seed` only changes the training.
 ```bash
 python results_overview.py runs --match final-                          # images/overview/
 RUNS_DIR=runs python results_distribution.py                             # images/best/
-python best_table.py images/best/best_runs.csv                           # LaTeX table
-python hyperparameter_table.py runs --match final- --best                # LaTeX table
 ```
 `results_distribution.py` evaluates the trained models again (data and models needed);
 the other three read the files of the run folders.
@@ -244,3 +240,22 @@ Use `--workers 0` on RCP: the containers' shared memory is too small for DataLoa
 
 Versions are referenced in `environment_grids.yml` and `environment_smart_meters.yml`
 
+## References
+
+[1] F. Scarselli, M. Gori, A. C. Tsoi, M. Hagenbuchner, G. Monfardini (2008). *The graph neural
+    network model*. IEEE Transactions on Neural Networks, 20(1), 61–80.
+    J. Gilmer, S. S. Schoenholz, P. F. Riley, O. Vinyals, G. E. Dahl (2020). *Message passing
+    neural networks*. In Machine Learning Meets Quantum Physics, Springer, 199–214.
+
+[2] A. Cini, I. Marisca, C. Alippi (2021). *Filling the Gaps: Multivariate Time Series
+    Imputation by Graph Neural Networks*. arXiv:2108.00298 (published at ICLR 2022).
+
+[3] S. R. Kuppannagari, Y. Fu, C. M. Chueng, V. K. Prasanna (2021). *Spatio-Temporal Missing Data
+    Imputation for Smart Power Grids*. Proceedings of the Twelfth ACM International Conference on
+    Future Energy Systems (e-Energy '21), 458–465. https://doi.org/10.1145/3447555.3466586
+
+[4] K. Cho, B. van Merriënboer, Ç. Gülçehre, D. Bahdanau, F. Bougares, H. Schwenk, Y. Bengio
+    (2014). *Learning phrase representations using RNN encoder–decoder for statistical machine
+    translation*. EMNLP 2014, 1724–1734.
+    J. Chung, C. Gulcehre, K. Cho, Y. Bengio (2014). *Empirical evaluation of gated recurrent
+    neural networks on sequence modeling*. arXiv:1412.3555.
