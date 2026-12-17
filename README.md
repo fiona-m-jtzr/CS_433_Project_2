@@ -1,84 +1,126 @@
-# CS_433_Project_2: Smart-meter data imputation for Swiss LV powergrids using physics-informed GNN
+# CS_433_Project_2: Smart-meter data imputation for Swiss LV power grids using physics-informed GNNs
 
-## Project description: 
+## Project description
 
-We aim at imputing electrical grid data. Indeed, smart meter measurements can be incomplete. We develop deep learning architectures in _src/model_ folder, trained with _data_ folder. They leverage spatio-temporal correlations to better impute data. The goal is to impute data knowing only a fraction of the total data. They comprise Graph Neural Network (GNN), a lighter version of Graph Recurrent Imputation Network (GRIN), Gated Recurrent Unit (GRU) and Spatio-Temporal Graph Neural Network (STGNN). Physical losses were also leveraged to reach a physics-informed learner. We used power balance and voltage loss. 
+Smart meter measurements are often incomplete: meters are missing, or their measurements have
+gaps. We impute the missing active power $P$, reactive power $Q$ and voltage $V$ of smart meters
+in Swiss low-voltage (LV) grids, knowing only a fraction of the data. Real smart meter time
+series are placed on synthetic Swiss LV grids, and a time-series power flow provides the voltages
+and the substation measurement.
 
-We mainly worked with 90% masked input data. Hence, the goal is to predict the missing 90% using only the available 10% input data. 
+The models in `src/model/` leverage spatial (grid topology) and temporal correlations:
+- **GNN**: message passing over the grid graph, at every time step independently,
+- **GRINLite**: a lighter version of the Graph Recurrent Imputation Network (GRIN),
+- **STGNN**: Spatio-Temporal Graph Neural Network (temporal convolutions + graph convolutions),
+- **GRU**: Gated Recurrent Unit, a purely temporal reference without the graph.
 
-Data loading and training are done in a remote cluster to accelerate the processes. The corresponding files are in _pipeline_.
+The graph is either the physical grid (all buses and cables) or its Kron reduction (meters and
+substation only). Optionally, physics-informed losses are added: power balance at the substation
+and the voltage drop along the lines.
 
-Hyperparameter tuning is done using optuna in train_optuna.py. Once this step is finished, model training with best configuration can be done, using train.py
+We mainly worked with 90 % of the meter values hidden, in two settings:
+- **block gaps**: every meter misses 90 % of each day as one contiguous block,
+- **meter gaps**: 90 % of the meters are missing entirely; the remaining 10 % are fully visible.
 
-Finally, models can be compared thematically with results_computation.py. Images are stored in _images_, and can be displayed in notebook_results.ipynb
+The models are compared with four baselines that need no training (`src/baselines.py`): the
+meter's own window mean, the typical weekly profile, the substation measurement split among the
+hidden meters, and feature propagation of the voltage over the graph.
 
+## Remark
+
+We initially worked on a foundation model for data imputation independently from the grid. However computation, data and time limitations lead us to focus on single grids. The repo was therefore designed for foundation models, but the results were obtained for single topologies. Parameter `single_grid` in `train.py` and `train_optuna.py` allow to switch from foundation model to single grid. 
 
 
 ## Data origin
 
+| Source | Content | Licence |
+|---|---|---|
+| Oneto, A. E., Tettamanti, F., Gjorgiev, B., & Sansavini, G. (2025). *Synthetic low- and medium-voltage grids for Switzerland*  ([Zenodo 15167589](https://zenodo.org/records/15167589)) | synthetic Swiss LV grids (pandapower) | CC BY 4.0 |
+| Kaiser, K., Kreft, M., González Vayá, M., & Hug, G. (2026). *Dataset on residential electricity load profiles in Switzerland* ([Zenodo 21398769](https://doi.org/10.5281/zenodo.21398769)) | 15-min smart meter data of EKZ (canton of Zurich), 2023--2024 | CC BY 4.0 |
 
+The data is downloaded by the pipeline and is not part of this repository.
 
+How the data is prepared (`pipeline/`):
+1. `01_download_grids.py`: 50 randomly chosen LV grids, converted from Excel to JSON.
+2. `02_download_smart_meters.py`: 1000 smart meters (apartments and single-family houses, no PV injection).
+3. `03_smart_meters_to_grids.py`:
+   - keeps meters with at least 99 % valid data and interpolates gaps of up to 1 h; the remaining gaps are marked and never used as prediction targets,
+   - splits grids (70/15/15 %) (for foundation models only) and meters (40/30/30 %) into train/validation/test (`splits.json`),
+   - draws meters at random from the grid's split and assigns them to its loads by size (largest meter to largest load),
+   - runs a pandapower time-series power flow for the voltages and the substation $P$, $Q$.
+4. `04_build_dataset.py`: one graph per grid (`.npz`), with the substation $P$, $Q$ and calendar features as inputs and $P$, $Q$, $V$ of every meter as targets.
 
+Periods: training 2023, validation January--June 2024, test July--December 2024.
+
+We use seed 4 for training, validation and test hidden values. 
 
 ## Key findings
 
-- Purely spatial GNN and grinlite in kron with physical loss or without kron nore physical loss tend to perform better on 90% masked data. 
-
-
+Results were compared with test MAE for $P$, $Q$ and $V$. 
+On three grids (Alps-Urban 1509-4, Midlands-Periurban 5749-3, Midlands-Urban 4082-7) with 90 %
+of the values hidden:
+- The best model beats the best baseline for $P$, $Q$ and $V$ on every grid, in both gap settings.
+- With **block gaps**, GRINLite is the best model on all three grids.
+- With **meter gaps**, the GNN (Kron graph, with physics loss) is best on two grids and GRINLite (physical graph, without physics loss) on the third.
+- Neither the graph type nor the physics loss is better in every setting.
 
 ## Repo organization
 
 ```text
-├── data/
-│   ├── processed/
-│   ├── raw/
-│   └── simulation/
+├── data/                                   (created by the pipeline, not in the repo)
+│   ├── raw/                                Downloaded grids and smart meters
+│   ├── simulation/                         Output of step 3 (power flow)
+│   └── processed/                          one .npz per grid + splits.json (training data) from step 3
+│
+├── runs/                                   Optuna and final trained models
+│
+├── exploration/                            Data exploration (not needed for training)
+│   ├── figures/                            Figures from data analysis
+│   ├── data_exploration.py                 Data analysis file: consumption in time and space, nodal relationship, etc.
+│   └── split_stats.py                      Computes statistics per data split and grid
 │
 ├── pipeline/
-│   ├── 01_download_grids.py                Grids from Zenodo Swiss PDG
-│   ├── 02_download_smart_meters.py         Smart meter data from Zenodo record
-│   ├── 03_smart_meters_to_grids.py         Assign smart-meter data to grids and run power-flow
-│   ├── 04_build_dataset.py                 Output of 03 to dataset
-│   └── 05_reconstruct_summary.py           
+│   ├── 01_download_grids.py                Grids from Zenodo (Swiss PDGs)            [grids env]
+│   ├── 02_download_smart_meters.py         Smart meter data from Zenodo              [smart_meters env]
+│   ├── 03_smart_meters_to_grids.py         Assign smart meters to grids, run the power flow
+│   ├── 04_build_dataset.py                 Output of 03 to training data (.npz)
+│   └── 05_reconstruct_summary.py           (optional) rebuild the summary of step 3
 │
 ├── src/
-│   ├── data/                               Data utils
-│   │   ├── dataset_kron_reduction.py
-│   │   ├── dataset.py
+│   ├── data/                               Datasets and gaps
+│   │   ├── dataset.py                      Physical graph, gap configuration
+│   │   ├── dataset_kron_reduction.py       Kron-reduced graph
 │   │   ├── kron_reduction.py
-│   │   └── setup.py
-│   │
-│   ├── loss/                               Loss utils
+│   │   └── setup.py                        Grid splits and dataset construction
+│   ├── loss/                               Losses
 │   │   ├── combined_loss.py
-│   │   ├── data_loss.py
-│   │   ├── physics_loss.py
+│   │   ├── data_loss.py                    MAE / MSE on hidden values
+│   │   ├── physics_loss.py                 Power balance and voltage drop
 │   │   └── regularisation.py
-│   │
 │   ├── model/                              Models
-│   │   ├── build.py
-│   │   ├── GNN.py                     
-│   │   ├── GRIN_lite.py
+│   │   ├── build.py                        Chooses the model from the settings
+│   │   ├── GNN.py
+│   │   ├── GRIN_lite.py                    GRINLite
 │   │   ├── GRU.py
 │   │   └── STGNN.py
-│   │
-│   ├── physics/
-│   │
-│   ├── results/                            Results utils
-│   │   └── results_utils.py
-│   │
-│   ├── baselines.py                        4 baselines imputation techniques for comparison
-│   ├── command_interface.py
+│   ├── results/
+│   │   └── results_utils.py                Test-set evaluation of trained runs, boxplots
+│   ├── baselines.py                        4 baseline imputation techniques for comparison
+│   ├── command_interface.py                Command-line options from the settings
 │   ├── evaluation.py
-│   ├── reporting.py
-│   ├── training.py
-│   └── config.py
+│   ├── reporting.py                        Training curves
+│   └── training.py                         One training epoch
 │
-├── results_computation.py
-├── train_optuna.py
-├── train_optuna.slurm
-├── train.py
-├── train.slurm
-├── notebook_results.ipynb
+├── config.py                               Data paths (environment variables) and SEED
+├── train.py                                Train one model
+├── train.slurm                             train.py as a SLURM job (Kuma)
+├── train_optuna.py                         Hyperparameter search with Optuna
+├── train_optuna.slurm                      train_optuna.py as a SLURM job (Kuma)
+├── results_overview.py                     Test MAE of all runs per grid and gap setting
+├── results_distribution.py                 Bxplots: best configuration per model vs best baseline
+├── best_table.py                           LaTeX table: best model vs best baseline
+├── hyperparameter_table.py                 LaTeX table: tuned hyperparameters
+├── notebook_results.ipynb                  Displays the images
 │
 ├── environment_grids.yml
 ├── environment_smart_meters.yml
@@ -90,141 +132,113 @@ Finally, models can be compared thematically with results_computation.py. Images
 
 ## Quick start
 
-
-#### 0-Clone github repository
-```python
+#### 0 - Clone the repository
+```bash
 git clone <repository-url>
 cd CS_433_Project_2
 ```
 
-
-
-#### 1-Environments 
-- use environment_grids.yml to create grids environment
-```python
-conda env create -f environment_grids.yml
+#### 1 - Environments
+Reading the original grid files requires pandapower < 3, while the rest of the code uses
+pandapower 3, hence two environments:
+```bash
+conda env create -f environment_grids.yml          # only for pipeline/01_download_grids.py
+conda env create -f environment_smart_meters.yml   # everything else
 ```
+On a cluster, the same packages can be installed with pip from `requirements_smart_meters.txt`.
 
-- use environment_smart_meters.yml to create smart_meters environment
-```python
-conda env create -f environment_smart_meters.yml
-```
-
-
-#### 2-Data loading (1/2)
-- activate grids environment
-```python
+#### 2 - Data
+All commands are run from the repository root.
+```bash
 conda activate grids
-```
-
-- launch pipeline/01_download_grids.py
-```python
-cd pipeline
-python 01_download_grids.py
-```
-
-- activate smart_meters environment
-```python
+python pipeline/01_download_grids.py          # -> data/raw/grids/
 conda activate smart_meters
+python pipeline/02_download_smart_meters.py   # -> data/raw/smart_meters/
+python pipeline/03_smart_meters_to_grids.py   # -> data/simulation/   (power flow, takes a while)
+python pipeline/04_build_dataset.py           # -> data/processed/
 ```
+The folders can be moved, e.g. to a scratch disk on a cluster, by setting the environment
+variables read by `config.py`: `GRID_JSON_DIR`, `METER_DIR`, `SIM_DIR`, `PRO_DIR` (processed data)
+and `RUNS_DIR` (training runs).
 
-- launch pipeline/02_download_smart_meters.py
-```python
-cd pipeline
-python 02_download_smart_meters.py
+#### 3 - Hyperparameter search
+All settings are command-line options (`python train_optuna.py --help`); the search ranges per
+model are in `RANGES` in `train_optuna.py`. Example: GNN on the Kron graph, one grid, 90 % of the
+meters hidden, without physics loss:
+```bash
+python train_optuna.py --model gnn --graph kron --physics False --data_loss mae \
+    --single_grid Alps-Urban__1509-4_0_3_grid \
+    --whole_prob 0.9 --point_rate 0 --block_prob 0 --block_min 0 --block_max 0 \
+    --name my-study --study_name my-study --storage sqlite:///runs/optuna_my-study.db
 ```
+Gap settings used in the report:
+- block gaps: `--whole_prob 0 --point_rate 0 --block_prob 1 --block_min 86 --block_max 87`
+- meter gaps: `--whole_prob 0.9 --point_rate 0 --block_prob 0 --block_min 0 --block_max 0`
 
+A finished study writes `best_config.json` and `best_command.txt` (the `train.py` command of
+its best trial) to `runs/<date>_<name>/`.
 
-To improve next step, we setup the cluster. 
-The data folder should be defined as a scratch folder (see below). This avoids saturating session memory.
-
-
-
-#### 3-Cluster setup
-- connect to EPFL VPN
-
-- connect to EPFL cluster
-```python
-ssh <user>@<cluster>.hpc.epfl.ch
+#### 4 - Training
+```bash
+python train.py $(sed 's/^python train.py //' runs/<study folder>/best_command.txt) \
+    --epochs 100 --seed 4 --name my-final-run
 ```
+Every run writes `config.json`, `stats.npz`, `model.pt` (best validation epoch), `metrics.csv`,
+`curves.png` and `test.json` (test MAE of the model and of the baselines) to
+`runs/<date>_<name>/`, and logs to Weights & Biases (`--wandb_mode offline` to disable the
+upload). Validation and test gaps are fixed (drawn with `config.SEED`), so all runs are
+evaluated on the same hidden values; `--seed` only changes the training.
 
-- upload current working folder
-```python
-scp -r "<local path>" <user>@<cluster>.hpc.epfl.ch:<cluster path>
+#### 5 - Results
+```bash
+python results_overview.py runs --match final-                          # images/overview/
+RUNS_DIR=runs python results_distribution.py                             # images/best/
+python best_table.py images/best/best_runs.csv                           # LaTeX table
+python hyperparameter_table.py runs --match final- --best                # LaTeX table
 ```
+`results_distribution.py` evaluates the trained models again (data and models needed);
+the other three read the files of the run folders.
 
-- define data as scratch folder
-```python
-export SCRATCH=<data folder>
+## Running on the EPFL clusters
+
+**Kuma (SLURM).** Connect to the EPFL VPN, then `ssh <user>@kuma.hpc.epfl.ch`. Clone the
+repository, create a virtual environment with `requirements_smart_meters.txt`, copy the data
+to scratch, and adjust the paths at the top of `train.slurm` and `train_optuna.slurm`.
+Options are passed through to the Python script:
+```bash
+mkdir -p logs
+sbatch train_optuna.slurm --model gnn --graph kron --name my-study --study_name my-study \
+    --storage sqlite:////scratch/$USER/runs/optuna_my-study.db
+sbatch train.slurm --model gnn --graph kron --name my-run
 ```
+Logs are written to `logs/`.
 
-
-#### 4-Data loading (2/2)
-- in the cluster, launch pipeline/03_smart_meters_to_grids.slurm
-```python
-cd pipeline
-sbatch 03_smart_meters_to_grids.slurm
+**RCP (Run:ai).** Jobs run in the image `nvcr.io/nvidia/pytorch:24.07-py3` on the V100 node
+pool, with the repository, a virtual environment and the data on the course scratch volume.
+Example:
+```bash
+runai submit <job-name> --image nvcr.io/nvidia/pytorch:24.07-py3 \
+    --existing-pvc claimname=<scratch claim>,path=/scratch -g 1 --node-pools v100 \
+    -- bash -c "cd <repo> && source <venv>/bin/activate && python train_optuna.py --workers 0 ..."
 ```
+Use `--workers 0` on RCP: the containers' shared memory is too small for DataLoader workers.
 
-- in the cluster, launch pipeline/04_build_dataset.slurm
-```python
-cd pipeline
-sbatch 04_build_dataset.slurm
-```
-
-
-#### 5-Training
-- in local, change train_optuna.py
-
-- upload train_optuna.py in the cluster
-
-- launch train_optuna.slurm in the cluster
-```python
-cd pipeline
-sbatch train_optuna.slurm
-```
-
-- in local, change train.py
-
-- upload train.py in the cluster
-
-- launch train.slurm in the cluster
-```python
-sbatch train.slurm
-```
-
-
-#### 6-Results
-- in the cluster, launch results_computation.slurm for custom study by specifying a thematic study path
-```python
-sbatch results_computation.slurm
-```
-
-- download images folder from cluster
-```python
-scp -r <user>@<cluster>.epfl.ch:<path_to_images> ~/Download
-```
-
-- in local, launch notebook_results.ipynb with right study path to display all results
-
-
-
-## Librairies
-
-In our project, we used the following libraries:
+## Libraries
 
 - numpy: array manipulation
 - pandas: DataFrame manipulation
-- remotezip: manipulate .zip files
+- remotezip: reading single files from remote .zip archives
 - jupyter: interactive environment for coding and commenting
-- pyarrow: data processing and serialization
-- openpyxl: excel files
-- requests: interact with web APIs
-- numba: JIT compilation to accelerate computations
-- matplotlib: displays
-- pandapower: power flow generation
-- torch: Deep Learning models
-- torch_geometric: Graph Neural Network
-- wandb: weights and biases display
+- pyarrow: data processing and serialization (parquet)
+- openpyxl: Excel files
+- requests: interaction with web APIs
+- numba: JIT compilation (used by pandapower)
+- matplotlib: plots
+- pandapower: power flow simulation
+- torch: deep learning models
+- torch_geometric: graph neural networks
+- wandb: experiment tracking (Weights & Biases)
 - optuna: hyperparameter tuning
+
+Versions are referenced in `environment_grids.yml` and `environment_smart_meters.yml`
 
