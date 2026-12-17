@@ -1,0 +1,8 @@
+block gaps:
+  G1: GRU (physics loss); GNN (Kron, no physics loss); GRINLite (Kron, no physics loss); STGNN (physical, no physics loss). Baseline P: window, Q: window, V: window.
+  G2: GRU (no physics loss); GNN (physical, no physics loss); GRINLite (physical, no physics loss); STGNN (physical, physics loss). Baseline P: window, Q: window, V: window.
+  G3: GRU (no physics loss); GNN (Kron, no physics loss); GRINLite (physical, physics loss); STGNN (physical, physics loss). Baseline P: slack, Q: window, V: window.
+meter gaps:
+  G1: GRU (no physics loss); GNN (Kron, physics loss); GRINLite (Kron, no physics loss); STGNN (Kron, no physics loss). Baseline P: window, Q: profile, V: neighbour.
+  G2: GRU (no physics loss); GNN (physical, no physics loss); GRINLite (physical, no physics loss); STGNN (physical, physics loss). Baseline P: window, Q: profile, V: neighbour.
+  G3: GRU (no physics loss); GNN (Kron, physics loss); GRINLite (physical, physics loss); STGNN (Kron, no physics loss). Baseline P: window, Q: slack, V: neighbour.

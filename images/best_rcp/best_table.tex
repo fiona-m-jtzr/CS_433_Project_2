@@ -1,0 +1,26 @@
+\begin{table}[h!]
+\centering
+\caption{Test MAE on the hidden values: the best model per grid and gap setting (selected on validation) and the best baseline per quantity (in parentheses). The lower value is in bold.}
+\label{tab:best-results}
+\scriptsize
+\setlength{\tabcolsep}{3pt}
+\begin{tabular}{llcccc}
+\toprule
+Gaps & Grid & & $P$ (kW) & $Q$ (kvar) & $V$ (\%) \\
+\midrule
+block & Alps-Urban 1509-4 & GRIN-lite & \textbf{0.234} & \textbf{0.070} & \textbf{0.011} \\
+ &  & baseline & 0.404 (window) & 0.088 (window) & 0.022 (window) \\
+ & Midlands-Periurban 5749-3 & GRIN-lite & \textbf{0.265} & \textbf{0.084} & \textbf{0.031} \\
+ &  & baseline & 0.448 (window) & 0.098 (window) & 0.067 (window) \\
+ & Midlands-Urban 4082-7 & GRIN-lite & \textbf{0.292} & \textbf{0.089} & \textbf{0.021} \\
+ &  & baseline & 0.537 (slack) & 0.107 (window) & 0.043 (window) \\
+\midrule
+meter & Alps-Urban 1509-4 & GNN & \textbf{0.238} & \textbf{0.076} & \textbf{0.007} \\
+ &  & baseline & 0.489 (window) & 0.151 (profile) & 0.019 (neighbour) \\
+ & Midlands-Periurban 5749-3 & GRIN-lite & \textbf{0.275} & \textbf{0.094} & \textbf{0.030} \\
+ &  & baseline & 0.543 (window) & 0.176 (profile) & 0.036 (neighbour) \\
+ & Midlands-Urban 4082-7 & GNN & \textbf{0.338} & \textbf{0.103} & \textbf{0.015} \\
+ &  & baseline & 0.537 (window) & 0.176 (slack) & 0.018 (neighbour) \\
+\bottomrule
+\end{tabular}
+\end{table}
