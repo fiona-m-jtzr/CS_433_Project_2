@@ -54,6 +54,8 @@ Periods: training 2023, validation January--June 2024, test July--December 2024.
 
 We use seed 4 for training, validation and test hidden values. 
 
+$P$ and $Q$ are drawn *Dataset on residential electricity load profiles in Switzerland*, and $V$ are computed from pandapower. 
+
 ## Key findings
 
 Results were compared with test MAE for $P$, $Q$ and $V$. 
