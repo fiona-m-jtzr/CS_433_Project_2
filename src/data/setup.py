@@ -3,13 +3,15 @@
 Choosing grids and building datasets from the settings, the same way for train.py,
 train_optuna.py and src/results/results_utils.py.
 
-    grids = grid_splits(cfg)                                   # {"train": [...], "val": [...], "test": [...]}
+    grids = grid_splits(cfg)                                
     train = make_dataset(cfg, grids["train"], "train", window=96, stride=96)
-    val = make_dataset(cfg, grids["val"], "val", window=288, stats=stats, fixed_gaps=True)
+    val = make_dataset(cfg, grids["val"], "val", window=96, stats=stats, fixed_gaps=True)
+    (no overlap). Validation and test: fixed_gaps=True, so every run sees the same gaps
+    (drawn with config.SEED, whatever the run's seed; the seed only changes training).
 """
 import json
 
-from config import PRO_DIR
+from config import PRO_DIR, SEED
 from src.command_interface import between
 from src.data.dataset import GapConfig, ImputationDataset
 from src.data.dataset_kron_reduction import KronImputationDataset
@@ -42,4 +44,4 @@ def make_dataset(cfg, grids, period, window, stride=None, stats=None, fixed_gaps
     Dataset = KronImputationDataset if cfg["graph"] == "kron" else ImputationDataset
     return Dataset(grids, steps=between(*cfg[period]), window=window, stride=stride or window,
                    stats=stats, fixed_gaps=fixed_gaps, use_slack=cfg["use_slack"],
-                   gaps=GapConfig(**cfg["gaps"]), data_dir=PRO_DIR, seed=cfg["seed"])
+                   gaps=GapConfig(**cfg["gaps"]), data_dir=PRO_DIR, seed=SEED if fixed_gaps else cfg["seed"])

@@ -9,7 +9,7 @@ PATTERN selects the run folders (inside RUNS_DIR). Figures and table go to image
 """
 from src.results.results_utils import compare_best
 
-PATTERN = "*final-one_grid_90_*"
+PATTERN = "*final-one_grid_90_*-e100-s4_*"      # seed 4 only
 
 if __name__ == "__main__":
     compare_best(PATTERN, out_dir="images/best")

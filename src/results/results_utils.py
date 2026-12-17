@@ -32,7 +32,10 @@ per quantity. Writes to out_dir:
     best_runs.csv              the selected run per grid, gaps and model, its validation score,
                                test MAE and median, and the best baseline
     errors_box_<gaps>.png      one row per grid, one column per quantity: boxplots of the
-                               absolute test errors of the selected runs and the best baseline
+                               absolute test errors of the selected runs and the best baseline,
+                               3.5 x 3.5 inches (one report column), one shared colour legend
+    captions.txt               per grid: the configuration of each box and the baseline used,
+                               for the figure captions
 """
 import json
 from pathlib import Path
@@ -247,7 +250,10 @@ def compare_runs(folders, out_dir="images", device=None):
 
 
 # ------------------------------------------------------------------ best configuration per model
-MODEL_NAMES = {"gru": "GRU", "gnn": "GNN", "grin_lite": "GRIN-lite", "stgnn": "STGNN"}
+MODEL_NAMES = {"gru": "GRU", "gnn": "GNN", "grin_lite": "GRINLite", "stgnn": "STGNN"}
+# short grid names used in the report (rows of the boxplots); other grids keep their name
+GRID_LABELS = {"Alps-Urban__1509-4_0_3_grid": "G1", "Midlands-Periurban__5749-3_0_10_grid": "G2",
+               "Midlands-Urban__4082-7_0_5_grid": "G3"}
 MODEL_COLORS = {"gru": "#257de0", "gnn": "#f47230", "grin_lite": "#00b894", "stgnn": "#f2a600"}
 BASELINE_COLOR = "#c8c8c8"
 
@@ -290,16 +296,39 @@ def select_best(pattern):
     return best.sort_values(["gaps", "grid", "model"], key=lambda c: c.map(order) if c.name == "model" else c)
 
 
-def plot_boxes_grids(panels, path, title):
-    """Rows = grids, columns = quantities. panels: list of (grid, {quantity: labels}, colors,
-    {quantity: list of error arrays}), the boxes in the order of the labels."""
-    fig, ax = plt.subplots(len(panels), 3, figsize=(5 * 3, 3.8 * len(panels)), squeeze=False)
-    for row, (grid, labels, colors, data) in zip(ax, panels):
-        for a, (q, name, unit) in zip(row, QUANTITIES):
-            _box_panel(a, data[q], labels[q], f"{grid}: {name}", unit, colors)
-    fig.suptitle(title, fontsize=12)
-    fig.tight_layout(rect=(0, 0, 1, 0.98))
-    fig.savefig(path, dpi=200, bbox_inches="tight")
+def plot_boxes_grids(panels, path, size=(3.5, 3.5), fontsize=7):
+    """Rows = grids, columns = quantities, sized for one column of the report (size in inches,
+    text at its printed size). panels: list of (grid, model keys, colors, {quantity: list of
+    error arrays}); the last box of every panel is the best baseline. No x labels: one shared
+    legend names the colours; which configuration each box is goes into the caption."""
+    rc = {"font.size": fontsize, "axes.titlesize": fontsize, "axes.labelsize": fontsize,
+          "xtick.labelsize": fontsize - 1, "ytick.labelsize": fontsize - 1, "legend.fontsize": fontsize}
+    with plt.rc_context(rc):
+        fig, ax = plt.subplots(len(panels), 3, figsize=size, squeeze=False)
+        for row, (grid, keys, colors, data) in zip(ax, panels):
+            for a, (q, name, unit) in zip(row, QUANTITIES):
+                bp = a.boxplot(data[q], showfliers=False, patch_artist=True, widths=0.7,
+                               medianprops=dict(color="black", lw=0.8), boxprops=dict(lw=0.5),
+                               whiskerprops=dict(lw=0.5), capprops=dict(lw=0.5))
+                for box, c in zip(bp["boxes"], colors):
+                    box.set(facecolor=c, edgecolor="#333333")
+                a.set_title(f"{GRID_LABELS.get(grid, grid)}: {name}", pad=2)
+                a.set_xticks([])
+                a.set_ylim(bottom=0)
+                a.tick_params(axis="y", length=2, pad=1)
+                a.grid(axis="y", color="#e6e6e6", lw=0.5)
+                a.set_axisbelow(True)
+                for s in ("top", "right"):
+                    a.spines[s].set_visible(False)
+        present = [m for m in MODEL_NAMES if any(m in keys for _, keys, _, _ in panels)]
+        handles = [plt.Rectangle((0, 0), 1, 1, facecolor=MODEL_COLORS[m], edgecolor="#333333", lw=0.5)
+                   for m in present]
+        handles.append(plt.Rectangle((0, 0), 1, 1, facecolor=BASELINE_COLOR, edgecolor="#333333", lw=0.5))
+        fig.legend(handles, [MODEL_NAMES[m] for m in present] + ["baseline"], loc="lower center",
+                   ncol=len(handles), frameon=False, handlelength=1, handletextpad=0.4,
+                   columnspacing=0.8, borderaxespad=0)
+        fig.tight_layout(rect=(0, 0.05, 1, 1), pad=0.2, h_pad=0.5, w_pad=0.4)
+        fig.savefig(path, dpi=300, bbox_inches="tight")
     plt.close(fig)
 
 
@@ -318,13 +347,13 @@ def compare_best(pattern="*final-one_grid_90_*", out_dir="images/best", device=N
     for gaps, by_gaps in best.groupby("gaps", sort=True):
         panels = []
         for grid, sel in by_gaps.groupby("grid", sort=True):
-            labels, colors, data, base_errors = [], [], {q: [] for q, _, _ in QUANTITIES}, None
+            keys, colors, data, base_errors = [], [], {q: [] for q, _, _ in QUANTITIES}, None
             for r in sel.itertuples():
                 print(f"\n{gaps} gaps, {grid}: {MODEL_NAMES.get(r.model, r.model)} ({r.variant}) <- {r.run}")
                 cfg, stats, test, model = load_run(r.run, device)
                 err = test_errors(model, test, stats, device)
                 base_errors = base_errors or err  # the same test values for every run of this grid and gaps
-                labels.append(f"{MODEL_NAMES.get(r.model, r.model)}\n{r.variant}")
+                keys.append(r.model)
                 colors.append(MODEL_COLORS.get(r.model, "#888888"))
                 row = {"gaps": gaps, "grid": grid, "model": r.model, "variant": r.variant,
                        "run": r.run, "val_score": r.val_score}
@@ -336,20 +365,28 @@ def compare_best(pattern="*final-one_grid_90_*", out_dir="images/best", device=N
                 del model
                 if device.type == "cuda":
                     torch.cuda.empty_cache()
-            labels_q = {}
             for q, _, _ in QUANTITIES:        # best baseline per quantity: lowest test MAE
                 b = min(BASELINES, key=lambda b: base_errors[b][q].mean())
                 data[q].append(base_errors[b][q])
-                labels_q[q] = labels + [f"{b}\n(best baseline)"]
                 for row in rows[-len(sel):]:
                     row[f"best_baseline_{q}"] = b
                     row[f"best_baseline_mae_{q}"] = float(base_errors[b][q].mean())
-            panels.append((grid, labels_q, colors + [BASELINE_COLOR], data))
-        plot_boxes_grids(panels, out / f"errors_box_{gaps}.png",
-                         f"Absolute test errors, {gaps} gaps: best configuration per model "
-                         f"(selected on validation) and best baseline")
+            panels.append((grid, keys, colors + [BASELINE_COLOR], data))
+        panels.sort(key=lambda p: GRID_LABELS.get(p[0], p[0]))
+        plot_boxes_grids(panels, out / f"errors_box_{gaps}.png")
 
     table = pd.DataFrame(rows)
+    # text for the captions: which configuration and which baseline each box is
+    lines = []
+    for gaps, t in table.groupby("gaps", sort=True):
+        lines.append(f"{gaps} gaps:")
+        t = t.assign(_g=t["grid"].map(lambda g: GRID_LABELS.get(g, g))).sort_values("_g")
+        for g, tg in t.groupby("_g", sort=True):
+            models = "; ".join(f"{MODEL_NAMES.get(m, m)} ({v})" for m, v in zip(tg["model"], tg["variant"]))
+            bases = ", ".join(f"{name}: {tg[f'best_baseline_{q}'].iloc[0]}" for q, name, _ in QUANTITIES)
+            lines.append(f"  {g}: {models}. Baseline {bases}.")
+    (out / "captions.txt").write_text("\n".join(lines) + "\n")
+    print("\n" + "\n".join(lines))
     table.to_csv(out / "best_runs.csv", index=False)
     show = ["gaps", "grid", "model", "variant"] + [f"test_mae_{q}" for q, _, _ in QUANTITIES] + \
            [f"best_baseline_{q}" for q, _, _ in QUANTITIES]
