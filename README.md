@@ -1,5 +1,9 @@
 # CS_433_Project_2: Smart-meter data imputation for Swiss LV power grids using physics-informed GNNs
 
+## Team
+
+Mayeul Besnard, Fiona Jetzer, Sondre Igesund Vestli (EPFL, CS-433 Machine Learning, Project 2)
+
 ## Project description
 
 Smart meter measurements are often incomplete: meters are missing, or their measurements have
@@ -28,7 +32,7 @@ hidden meters, and feature propagation of the voltage over the graph.
 
 ## Remark
 
-We initially worked on a foundation model for data imputation independently from the grid. However computation, data and time limitations lead us to focus on single grids. The repo was therefore designed for foundation models, but the results were obtained for single topologies. Parameter `single_grid` in `train.py` and `train_optuna.py` allow to switch from foundation model to single grid. 
+We initially worked on a foundation model for data imputation independently from the grid. However, computation, data and time limitations led us to focus on single grids. The repo was therefore designed for foundation models, but the results were obtained for single topologies. The option `--single_grid` in `train.py` and `train_optuna.py` switches from foundation model to single grid. 
 
 
 ## Data origin
@@ -54,7 +58,7 @@ Periods: training 2023, validation January--June 2024, test July--December 2024.
 
 We use seed 4 for training, validation and test hidden values. 
 
-$P$ and $Q$ are drawn *Dataset on residential electricity load profiles in Switzerland*, and $V$ are computed from pandapower. 
+$P$ and $Q$ are drawn from *Dataset on residential electricity load profiles in Switzerland*, and $V$ is computed with a pandapower power flow. 
 
 ## Key findings
 
@@ -119,7 +123,7 @@ of the values hidden:
 ├── train_optuna.py                         Hyperparameter search with Optuna
 ├── train_optuna.slurm                      train_optuna.py as a SLURM job (Kuma)
 ├── results_overview.py                     Test MAE of all runs per grid and gap setting
-├── results_distribution.py                 Bxplots: best configuration per model vs best baseline
+├── results_distribution.py                 Boxplots: best configuration per model vs best baseline
 ├── notebook_results.ipynb                  Displays the images
 │
 ├── environment_grids.yml
@@ -134,7 +138,7 @@ of the values hidden:
 
 #### 0 - Clone the repository
 ```bash
-git clone <repository-url>
+git clone https://github.com/fiona-m-jtzr/CS_433_Project_2.git
 cd CS_433_Project_2
 ```
 
@@ -186,7 +190,7 @@ python train.py $(sed 's/^python train.py //' runs/<study folder>/best_command.t
 Every run writes `config.json`, `stats.npz`, `model.pt` (best validation epoch), `metrics.csv`,
 `curves.png` and `test.json` (test MAE of the model and of the baselines) to
 `runs/<date>_<name>/`, and logs to Weights & Biases (`--wandb_mode offline` to disable the
-upload). Validation and test gaps are fixed (drawn with `config.SEED`), so all runs are
+upload). Provide the W&B API key once with `wandb login`, or through the `WANDB_API_KEY` environment variable. Validation and test gaps are fixed (drawn with `config.SEED`), so all runs are
 evaluated on the same hidden values; `--seed` only changes the training.
 
 #### 5 - Results
@@ -195,7 +199,7 @@ python results_overview.py runs --match final-                          # images
 RUNS_DIR=runs python results_distribution.py                             # images/best/
 ```
 `results_distribution.py` evaluates the trained models again (data and models needed);
-the other three read the files of the run folders.
+the other one reads the files of the run folders.
 
 ## Running on the EPFL clusters
 

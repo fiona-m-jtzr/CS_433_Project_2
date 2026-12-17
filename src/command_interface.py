@@ -1,4 +1,4 @@
-# src/cli.py
+# src/command_interface.py
 """Command-line interface shared by train.py and train_optuna.py."""
 import argparse
 
